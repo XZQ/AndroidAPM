@@ -60,6 +60,13 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
     /** 后台周期检测执行器，避免在主线程读取 /proc/self/stat。 */
     private var checkScheduler: ScheduledExecutorService? = null
 
+    /**
+     * 实际生效的检测间隔（毫秒）：与调度周期使用同一钳制值，
+     * 保证 alarm 洪泛检测窗口和上报字段与真实检测节奏一致。
+     */
+    private val effectiveCheckIntervalMs: Long =
+        config.checkIntervalMs.coerceAtLeast(MIN_CHECK_INTERVAL_MS)
+
     /** 执行一轮周期检测，隔离可恢复异常以防调度线程静默取消。 */
     private fun runPeriodicCheck() {
         if (!started) {
@@ -127,10 +134,11 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
                 start()
             }
         }
-        // 在后台单线程执行器上周期采样，杜绝主线程 /proc I/O
-        val intervalMs = config.checkIntervalMs.coerceAtLeast(MIN_CHECK_INTERVAL_MS)
+        // 在后台单线程执行器上周期采样，杜绝主线程 /proc I/O；间隔与检测窗口共用同一钳制值
         checkScheduler = ApmExecutors.newSingleThreadScheduledExecutor(CHECK_THREAD_NAME).apply {
-            scheduleWithFixedDelay(::runPeriodicCheck, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
+            scheduleWithFixedDelay(
+                ::runPeriodicCheck, effectiveCheckIntervalMs, effectiveCheckIntervalMs, TimeUnit.MILLISECONDS
+            )
         }
         apmContext?.setHostIntegrationModuleActive(
             HostIntegrationPoint.BATTERY,
@@ -255,7 +263,7 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
                 priority = ApmPriority.LOW,
                 fields = mapOf(
                     FIELD_ALARM_COUNT to alarmTimestamps.size,
-                    FIELD_DURATION_MS to config.checkIntervalMs,
+                    FIELD_DURATION_MS to effectiveCheckIntervalMs,
                     FIELD_THRESHOLD to config.alarmFloodThreshold
                 )
             )
@@ -370,7 +378,8 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
      * @param now current monotonic time
      */
     private fun removeExpiredAlarms(now: Long) {
-        val cutoff = now - config.checkIntervalMs
+        // 窗口与实际调度周期一致：配置低于最小间隔时按钳制后的窗口保留时间戳，避免洪泛漏报
+        val cutoff = now - effectiveCheckIntervalMs
         while (alarmTimestamps.peek()?.let { it < cutoff } == true) {
             alarmTimestamps.poll()
         }

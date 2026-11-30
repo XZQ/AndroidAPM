@@ -2,6 +2,10 @@
 
 > 精简索引：只保留每个时间点的结论与影响，逐项证据、命令输出和真机原始数据在链接文档中。README 只描述当前事实；实际状态以源码与 `python tools/verify_ci.py` 为准。
 
+## 2026-11-30
+
+- **审查修复两项（公开 ABI 零变化）**：`SlowMethodModule` 现场抓栈改为 `AtomicReference` 原子占位/发布，Finished 侧对"抓栈进行中"竞态在模块级 20ms 累计预算内有界等待，修复慢消息刚过阈值即结束时 `mainThreadStack` 丢失；`BatteryModule` alarm 洪泛检测窗口与上报 `durationMs` 统一使用钳制后的检测间隔（下限 1s），修复配置低于 1s 时窗口与真实调度节奏不一致导致的洪泛漏报。新增 2 个确定性回归测试（Robolectric 竞态复现 + 纯 JVM 窗口保留），两模块单测与 `apiCheck` 通过，文档门禁通过。
+
 ## 0.2.0（2026-11-26）
 
 - **全仓正确性与性能加固**：修复 `consumer-rules.pro` 混淆规则拼写与 JNI 类签名保护；加固 `apm_crash_jni.c` / `apm_io_jni.c` 的全局类引用、Modified UTF-8 与 `dlclose` 生命周期；修复 `emitCriticalSync` 优先级提升与多进程转发自监控计数；修复 `AnrModule` 原因分类优先级（BINDER 先于 CPU）及栈采样延迟窗口隔离；修复 `SlowMethodModule` 此前在 `Finished` 事后抓栈与启动采样的问题，改为在采样线程上通过零空闲唤醒的合并看门狗于慢分发阻塞期间抓取真实业务堆栈并立即启动热点采样；补齐 `GrayReleaseController` 对 `apm.feature.<feature>.sample_rate` 按 `feature + userId/installationId/sessionId` 的确定性分桶与 `SdkSelfMonitor.reportIntervalMs` 调度接线；修复 `RelaunchTracker` 长后台停留温启动误抑制、`ViewModelLeakDetector` 对 `Application`（`AndroidViewModel`）误报、`BatteryModule` 充电水位重置与 `SqliteModule` `WITH ... SELECT` / 多行 SQL 识别；将 `DiagnosticRecorder` 空闲 100ms 轮询改为 `Condition` 零空转唤醒，并对 `DiagnosticSanitizer` 超长消息做正则前预截断；收敛 `PiiSanitizer`、`ApmEventCodec`、`SQLiteEventStore` 与 `OtelSpanMapper` 热路径分配与边界。

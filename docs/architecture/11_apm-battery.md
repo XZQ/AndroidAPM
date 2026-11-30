@@ -1,6 +1,6 @@
 # apm-battery 模块
 
-> 同步日期：2026-11-26｜模块名：`battery`
+> 同步日期：2026-11-30｜模块名：`battery`
 
 ## 目的与真实接入
 
@@ -19,7 +19,7 @@
 - CPU 连续高占用
 - WakeLock 持有时间/仍持有
 - GPS 使用时间/仍活跃
-- 60s 窗口 Alarm 调度洪泛
+- 60s 窗口 Alarm 调度洪泛（窗口与上报 `durationMs` 使用与调度周期相同的钳制后间隔：`checkIntervalMs` 低于 1s 时按 1s 生效，避免窗口与真实检测节奏不一致导致洪泛漏报）
 
 事件：`battery_drain`, `cpu_high_usage`, `wakelock_held_too_long`, `wakelock_still_held`, `gps_used_too_long`, `gps_still_active`, `alarm_schedule_flood`。
 

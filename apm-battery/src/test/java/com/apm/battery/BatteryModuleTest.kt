@@ -140,6 +140,42 @@ class BatteryModuleTest {
         assertTrue(config.batteryDrainPercent > 0)
     }
 
+    /**
+     * 回归：配置检测间隔低于最小钳制值时，alarm 洪泛检测窗口须与真实调度周期一致。
+     * 旧实现窗口用原始 1ms 配置，连续 schedule 会互相过期导致洪泛漏报。
+     */
+    @Test
+    fun `alarm flood window uses clamped interval when config is below minimum`() {
+        val module = BatteryModule(
+            BatteryConfig(
+                checkIntervalMs = 1L,
+                alarmFloodThreshold = ALARM_FLOOD_TEST_THRESHOLD,
+                enableCpuMonitor = false
+            )
+        )
+        // 纯 JVM 环境无 Android runtime：反射置位 started，仅验证窗口保留逻辑
+        val startedField = BatteryModule::class.java.getDeclaredField("started").apply {
+            isAccessible = true
+        }
+        startedField.setBoolean(module, true)
+        val timestampsField = BatteryModule::class.java.getDeclaredField("alarmTimestamps").apply {
+            isAccessible = true
+        }
+        @Suppress("UNCHECKED_CAST")
+        val timestamps = timestampsField.get(module) as java.util.concurrent.ConcurrentLinkedQueue<Long>
+
+        // 连续快速 schedule：钳制后的 1s 窗口内所有时间戳都应保留，达到阈值即触发洪泛并清空
+        repeat(ALARM_FLOOD_TEST_THRESHOLD) { module.onAlarmScheduled() }
+        assertTrue(
+            "Clamped 1s window must retain rapid alarms until the flood threshold clears them",
+            timestamps.isEmpty()
+        )
+
+        // 未达阈值的一批不得被 1ms 原始窗口误过期
+        repeat(ALARM_FLOOD_TEST_THRESHOLD - 1) { module.onAlarmScheduled() }
+        assertEquals(ALARM_FLOOD_TEST_THRESHOLD - 1, timestamps.size)
+    }
+
     /** 充电回升会刷新放电基线，且无效负百分比不会误触电量暴跌告警。 */
     @Test
     fun `charging resets drain baseline and negative battery level is ignored`() {
@@ -154,5 +190,10 @@ class BatteryModuleTest {
         module.onBatteryLevelChanged(89) { drop, _, level -> observedDrops += drop to level }
 
         assertEquals(listOf(6 to 89), observedDrops)
+    }
+
+    companion object {
+        /** 洪泛窗口回归使用的闹钟次数阈值。 */
+        private const val ALARM_FLOOD_TEST_THRESHOLD = 5
     }
 }

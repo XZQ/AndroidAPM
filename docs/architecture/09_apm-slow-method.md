@@ -1,12 +1,14 @@
 # apm-slow-method 与 apm-plugin
 
-> 同步日期：2026-11-26｜运行时模块：`slow_method`
+> 同步日期：2026-11-30｜运行时模块：`slow_method`
 
 ## 三条观测路径
 
 ### Looper Printer Hook 与阻塞期合并看门狗
 
 `SlowMethodModule` 通过反射读取并保留既有 `Looper.mLogging`，再通过公开 `setMessageLogging` 安装包装器，以递增分发序号（`0` 表示空闲，不依赖可能为负的 `System.nanoTime()` 起点）和单调时钟计算主线程消息耗时。高频短消息仅写内存序号与时间戳，每个阈值窗口最多向 `apm-stack-sampler` 线程投递一次合并看门狗（空闲屏幕自动解除武装、零周期唤醒）；当单次消息阻塞达到 `thresholdMs` 且尚未 `Finished` 时，看门狗在阻塞现场抓取真实主线程调用栈（二次校验消息序号未切换，绝不把事后 `Looper.loop` 栈混入 `mainThreadStack`），并立即触发热点采样。若堆栈抓取与栈采样均关闭，则不创建后台采样线程。
+
+抓栈状态（序号 + 堆栈）通过单一 `AtomicReference` 原子发布：看门狗抓栈前先占位序号，抓栈完成后 CAS 发布堆栈。若主线程恰好在抓栈进行中 `Finished`（最常见的"刚过阈值即结束"竞态），Finished 侧识别占位并在模块级 20ms 累计预算内按 1ms 片有界等待发布完成，仍携带执行期真实堆栈；预算耗尽则按无堆栈上报并触发采样兜底，残留占位由看门狗撤销，主线程等待有硬上限、绝不无限阻塞。
 
 ### Stack sampling
 
