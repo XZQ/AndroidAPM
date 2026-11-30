@@ -418,7 +418,8 @@ object Apm {
      * 注册功能模块。可在 init 前或 init 后调用。
      * - init 前：加入队列，等 init 时统一启动
      * - init 后：立即初始化并启动
-     * 同名模块不重复注册。
+     * 同一会话内同名模块不重复注册；stop/revoke 完成时注册表清空，
+     * 新会话须重新 register（同名模块可再次注册）。
      *
      * @param module 要注册的模块实例
      */
@@ -483,6 +484,11 @@ object Apm {
     /** Releases transition ownership only after every old-runtime cleanup phase has returned. */
     private fun finishLifecycleCleanup() {
         synchronized(initLock) {
+            // 会话终止即释放模块注册表：stop/revoke 后同名模块可重新注册，
+            // 下次 init 不会隐式复用上一会话的模块实例（宿主须显式重新 register）。
+            // 清空与 register/init 共用 initLock；清理期间新 register 进入的是下一会话的注册表，
+            // 不会被本次清空误删，也不会启动到正在关闭的旧 runtime。
+            modules.clear()
             retiringState = null
             cleanupInProgress = false
         }

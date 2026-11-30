@@ -31,3 +31,8 @@ __pycache__/
 /.github/
 /.claude/
 /.codex
+
+# Local collector credentials and tool state (never commit)
+/apm-collector*.properties
+/.local/
+/.workbuddy-ai/

@@ -36,15 +36,10 @@ class StackSamplingProfilerTest {
     /** 每个用例后释放采样线程与全局 APM 状态，避免跨用例泄漏。 */
     @After
     fun tearDown() {
+        // Apm.stop 会清空模块注册表，下一用例可重新 register 同名模块
         Apm.stop()
         profiler?.destroy()
         profiler = null
-        // Apm.stop 不清空全局模块注册表；移除本类注册的 slow_method 实例，
-        // 否则下一个用例 register 同名模块会被去重跳过导致模块未启动
-        val modulesField = Apm::class.java.getDeclaredField("modules").apply { isAccessible = true }
-        @Suppress("UNCHECKED_CAST")
-        val modules = modulesField.get(Apm) as java.util.concurrent.CopyOnWriteArrayList<Any>
-        modules.removeAll { (it as com.apm.core.ApmModule).name == "slow_method" }
     }
 
     /** 当前用例持有的 profiler 实例。 */

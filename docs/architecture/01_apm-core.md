@@ -1,6 +1,6 @@
 # apm-core 模块架构
 
-> 同步日期：2026-11-15
+> 同步日期：2026-11-30
 
 ## 2026-09-12 撤回写入屏障
 
@@ -65,7 +65,7 @@ Apm.init(application, config[, occurrenceContext])
 
 ## 3. 模块生命周期与过滤
 
-`register` 在 `init` 前后都可调用，模块名去重检查与插入由同一个 `initLock` 保护。
+`register` 在 `init` 前后都可调用，模块名去重检查与插入由同一个 `initLock` 保护。去重仅在同一会话内生效：`stop` / `revokeCollectionConsent` 的清理收尾（`finishLifecycleCleanup`）清空模块注册表，之后同名模块可重新注册；下一次 `init` 不会隐式复用上一会话的模块实例，宿主须显式重新 `register`。清空与 register/init 共用 `initLock`，清理期间的新注册属于下一会话，不会被误删。
 
 `startModule` 顺序：
 

@@ -286,9 +286,68 @@ class ApmConsentLifecycleTest {
             assertTrue(Apm.revokeCollectionConsent(application).storageCleared)
             Apm.grantCollectionConsent()
         }
+        // 会话终止已清空注册表：新 init 不隐式复用旧模块实例，须显式重新注册
         Apm.init(application, strictConfig())
         assertTrue(Apm.isInitialized())
+        assertEquals(1, module.startCount.get())
+        Apm.register(module)
         assertEquals(2, module.startCount.get())
+    }
+
+    /** stop 完成即清空注册表：同名新实例可重新注册，旧实例不被下一会话隐式复用。 */
+    @Test
+    fun `stop clears registrations so a same-named module can be registered again`() {
+        val firstName = "session-registry-" + UUID.randomUUID().toString()
+        val first = NamedCountingModule(firstName)
+        Apm.register(first)
+        Apm.init(application, strictConfig())
+        assertEquals(1, first.startCount.get())
+
+        Apm.stop()
+
+        // 旧实例不再被新 init 自动启动
+        Apm.init(application, strictConfig())
+        assertEquals(1, first.startCount.get())
+        // 同名新实例注册成功并立即启动（旧实现会被去重静默跳过）
+        val second = NamedCountingModule(firstName)
+        Apm.register(second)
+        assertEquals(1, second.startCount.get())
+        // 同一会话内同名去重仍然生效
+        Apm.register(NamedCountingModule(firstName))
+        assertEquals(1, second.startCount.get())
+    }
+
+    /** 同意撤回同样清空注册表：重新授权并 init 后须显式重新注册。 */
+    @Test
+    fun `consent revocation clears registrations for the next granted session`() {
+        val module = NamedCountingModule("session-registry-" + UUID.randomUUID().toString())
+        Apm.register(module)
+        Apm.init(application, strictConfig())
+        assertEquals(1, module.startCount.get())
+
+        assertTrue(Apm.revokeCollectionConsent(application).storageCleared)
+        Apm.grantCollectionConsent()
+        Apm.init(application, strictConfig())
+        assertEquals(1, module.startCount.get())
+
+        val renewed = NamedCountingModule(module.name)
+        Apm.register(renewed)
+        assertEquals(1, renewed.startCount.get())
+    }
+
+    /** 固定名字的最小计数模块，用于验证注册表会话边界。 */
+    private class NamedCountingModule(
+        /** 测试指定的稳定模块名。 */
+        override val name: String
+    ) : ApmModule {
+        /** 完成 onStart 的次数。 */
+        val startCount = AtomicInteger()
+        /** 无需上下文。 */
+        override fun onInitialize(context: ApmContext) = Unit
+        /** 记录一次启动。 */
+        override fun onStart() { startCount.incrementAndGet() }
+        /** 无后台资源。 */
+        override fun onStop() = Unit
     }
 
     /** Module with one optional blocked stop; later test teardown never waits on the same latch. */

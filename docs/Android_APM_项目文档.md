@@ -160,7 +160,7 @@ worker 单轮 drain 最多 32 条：
 
 热路径分配已按行为保持原则收敛：worker 复用每批落盘缓冲，聚合吞没路径不再分配输出 list，动态策略键与敏感字段名判定各有条目数和单标识符长度边界；公开脱敏 API 对 clean map 仍返回隔离快照，只有 dispatcher 入队时已经冻结所有权的内部路径才零命中共享引用，首个变化项的自定义规则只执行一次。内置脱敏规则带可证明的最短命中长度快拒，bizContext 为空时直接共享冻结 defaultContext；V2 上传拆批每事件只编码一次（`ApmBatchEnvelopeSerializer.serializeWithinBudget` 增量公共 API，与逐候选全量序列化的拆分点/batchId/payload 逐字节一致并有等价性测试），SQLite `pendingCount` 用索引覆盖 `COUNT(*)` 与 `sqlite_sequence` 水位替代常规全表 BLOB 扫描，prune 用单次 GROUP BY 替代三趟同条件扫描，claim 的 payload 解码移到租约事务提交之后。所有改动均有等价性/回归测试，wire、durable codec 与 at-least-once 语义不变。
 
-正常停止顺序：先切断新事件入口，再停止模块，排空 dispatcher，处理聚合残留，停止 uploader，关闭 store。排空均有超时上限。
+正常停止顺序：先切断新事件入口，再停止模块，排空 dispatcher，处理聚合残留，停止 uploader，关闭 store。排空均有超时上限。stop/撤回的清理收尾同时清空模块注册表：模块名去重仅在同一会话内生效，之后同名模块可重新注册；下一次 `init` 不会隐式复用上一会话的模块实例，宿主须显式重新 `register`。
 
 同意撤回采用不同的隐私顺序：设置进程内 sticky gate 并切断新 emit，停止配置/模块/IPC producer，丢弃 dispatcher queue 且不 flush 聚合残留，停止 uploader 后清理 store。`Apm.revokeCollectionConsent(application)` 还会清理上一会话的 SQLite、File 兼容存储和 `.ipc/.tmp` artifacts，适合冷启动/已停止状态；无参版本未初始化且无法定位 app-private 目录时明确返回未清理。重新同意必须先调用 `grantCollectionConsent()` 再显式 `init`，不会自动复活。多进程宿主必须把撤回传播到每个 SDK 进程以关闭各自内存 producer。
 

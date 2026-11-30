@@ -5,6 +5,7 @@
 ## 2026-11-30
 
 - **审查修复两项（公开 ABI 零变化）**：`SlowMethodModule` 现场抓栈改为 `AtomicReference` 原子占位/发布，Finished 侧对"抓栈进行中"竞态在模块级 20ms 累计预算内有界等待，修复慢消息刚过阈值即结束时 `mainThreadStack` 丢失；`BatteryModule` alarm 洪泛检测窗口与上报 `durationMs` 统一使用钳制后的检测间隔（下限 1s），修复配置低于 1s 时窗口与真实调度节奏不一致导致的洪泛漏报。新增 2 个确定性回归测试（Robolectric 竞态复现 + 纯 JVM 窗口保留），两模块单测与 `apiCheck` 通过，文档门禁通过。
+- **模块注册表会话边界（语义修复，公开 ABI 零变化）**：`stop` / `revokeCollectionConsent` 的清理收尾清空模块注册表，模块名去重仅在同一会话内生效；修复 stop 后同名模块无法重新注册、以及新 init 隐式复用上一会话模块实例的问题。宿主 stop 后重启须显式重新 `register`（见 [apm-core 架构](architecture/01_apm-core.md)）。新增 stop/撤回两条注册表边界回归；core/slow-method/crash/anr/launch/webview 共 443 tests 全绿，`apiCheck` 与 24 份基线完整性通过。`.gitignore` 补充本地 collector 凭据与工具状态目录。
 
 ## 0.2.0（2026-11-26）
 
