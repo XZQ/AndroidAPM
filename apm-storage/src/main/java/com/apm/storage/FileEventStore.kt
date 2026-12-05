@@ -15,6 +15,7 @@ import java.util.ArrayDeque
  * 线程安全：所有公开方法使用 @Synchronized 保证串行访问。
  */
 class FileEventStore(
+    /** 宿主上下文，用于定位应用私有文件目录。 */
     context: Context,
     /** 配置的最大缓冲行数。 */
     private val maxLines: Int = DEFAULT_MAX_LINES

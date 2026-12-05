@@ -37,6 +37,19 @@ interface ApmUploader {
      * @return 建议延迟毫秒数，null 表示无建议
      */
     fun retryAfterHintMs(): Long? = null
+
+    /**
+     * 上传通道是否已完全停止（无在途连接或未交付批次）。
+     *
+     * 默认 null 表示实现方不提供退出证据；包装器应透传被包装传输层的证据，
+     * 并在自身仍持有未交付事件时返回 false。
+     *
+     * 名称刻意区别于 [HttpApmUploader] 既有的 `isShutdownComplete(): Boolean`：
+     * 复用同名方法会让该已发布签名被可空返回类型覆盖，造成二进制不兼容。
+     *
+     * @return true 已完整停止，false 仍有在途工作，null 未知
+     */
+    fun isUploadWorkerStopped(): Boolean? = null
 }
 
 /**

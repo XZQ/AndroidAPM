@@ -77,7 +77,7 @@ class SqliteModule(private val config: SqliteConfig = SqliteConfig()) : ApmModul
         affectedRows: Int = 0,
         databaseName: String = ""
     ) {
-        if (started && queryPlanAnalyzer.shouldAnalyze(durationMs, sql)) {
+        if (started && queryPlanAnalyzer.shouldAnalyze(durationMs, sql, databaseName)) {
             val issues = queryPlanAnalyzer.analyze(database, sql, selectionArgs)
             for (issue in issues) {
                 reportQueryPlanIssue(sql, databaseName, issue)
@@ -115,11 +115,19 @@ class SqliteModule(private val config: SqliteConfig = SqliteConfig()) : ApmModul
             fields[FIELD_DB_NAME] = databaseName
         }
 
-        // 抓取堆栈
+        // 抓取堆栈：边构建边截断，避免先拼出完整堆栈字符串再丢弃超出部分。
         if (isSlowQuery || isMainThreadDb) {
-            val stackTrace = Thread.currentThread().stackTrace
-                .joinToString(LINE_SEPARATOR)
-                .take(config.maxStackTraceLength)
+            val stackTrace = buildString {
+                for (element in Thread.currentThread().stackTrace) {
+                    if (length >= config.maxStackTraceLength) {
+                        break
+                    }
+                    if (isNotEmpty()) {
+                        append(LINE_SEPARATOR)
+                    }
+                    append(element.toString())
+                }
+            }.take(config.maxStackTraceLength)
             fields[FIELD_STACK_TRACE] = stackTrace
         }
 

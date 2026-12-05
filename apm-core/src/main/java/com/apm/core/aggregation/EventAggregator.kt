@@ -157,7 +157,7 @@ class EventAggregator(
         // Numeric-only streams allocate no generated-name list; only matching dimension suffixes
         // need a prefix lookup to prove that an output statistic would collide.
         if (dimensions.keys.any { key ->
-                key in WINDOW_FIELD_NAMES || STAT_SUFFIXES.any { suffix ->
+                key in AggregationFieldNames.WINDOW_FIELD_NAMES || AggregationFieldNames.STAT_SUFFIXES.any { suffix ->
                     key.endsWith(suffix) && key.dropLast(suffix.length) in numericFields
                 }
             }) return listOf(event)
@@ -218,7 +218,7 @@ class EventAggregator(
     private fun deduplicateAlert(event: ApmEvent): List<ApmEvent> {
         val template = snapshotEvent(event)
         if (ApmEventSizeEstimator.estimate(template) > MAX_AGGREGATION_EVENT_BYTES ||
-            template.fields.keys.any { it in WINDOW_FIELD_NAMES } ||
+            template.fields.keys.any { it in AggregationFieldNames.WINDOW_FIELD_NAMES } ||
             template.extras.keys.any { it in ALERT_RESERVED_EXTRAS }
         ) return listOf(event)
         val fingerprint = stackFingerprinter.fingerprintOf(template) ?: return listOf(event)
@@ -289,11 +289,13 @@ class EventAggregator(
                 eventId = java.util.UUID.randomUUID().toString(),
                 timestamp = lastDuplicateMs,
                 fields = template.fields + mapOf(
-                    "count" to duplicateCount, "window_start_ms" to firstDuplicateMs,
-                    "window_end_ms" to lastDuplicateMs
+                    AggregationFieldNames.COUNT to duplicateCount,
+                    AggregationFieldNames.WINDOW_START_MS to firstDuplicateMs,
+                    AggregationFieldNames.WINDOW_END_MS to lastDuplicateMs
                 ),
                 extras = template.extras + mapOf(
-                    ALERT_AGGREGATION_KIND to "duplicate_delta", ALERT_SOURCE_EVENT_ID to template.eventId
+                    ALERT_AGGREGATION_KIND to ALERT_DUPLICATE_DELTA_KIND,
+                    ALERT_SOURCE_EVENT_ID to template.eventId
                 )
             )
             duplicateCount = 0
@@ -308,6 +310,8 @@ class EventAggregator(
         private const val ALERT_AGGREGATION_KIND = "aggregation.kind"
         /** Immutable first-event identity retained as a diagnostic link. */
         private const val ALERT_SOURCE_EVENT_ID = "aggregation.source_event_id"
+        /** Aggregation kind value describing an unsent duplicate delta. */
+        private const val ALERT_DUPLICATE_DELTA_KIND = "duplicate_delta"
         /** Host-owned markers must not be overwritten by generated summaries. */
         private val ALERT_RESERVED_EXTRAS = setOf(ALERT_AGGREGATION_KIND, ALERT_SOURCE_EVENT_ID)
 
@@ -325,12 +329,6 @@ class EventAggregator(
 
         /** Events beyond the numeric accumulator bound bypass aggregation intact. */
         private const val MAX_AGGREGATION_FIELDS = 64
-
-        /** Generated suffixes that must not overwrite a non-numeric dimension. */
-        private val STAT_SUFFIXES = listOf("_p50", "_p90", "_p99", "_min", "_max", "_sum", "_sample_count")
-
-        /** Fixed fields describing an aggregation window. */
-        private val WINDOW_FIELD_NAMES = setOf("count", "window_start_ms", "window_end_ms")
     }
 }
 

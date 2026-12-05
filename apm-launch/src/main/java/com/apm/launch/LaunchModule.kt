@@ -150,6 +150,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         }
         stoppedSession?.context?.application?.unregisterActivityLifecycleCallbacks(this)
         mainHandler.removeCallbacksAndMessages(null)
+        // 静态表跨会话存活；停止时清理未配对的 provider 开始时间，避免带入下一会话。
+        providerStartTimes.clear()
     }
 
     // --- ContentProvider 追踪 API ---
@@ -164,7 +166,10 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         if (!config.enablePhaseTracking || !config.enableContentProviderTracking) {
             return
         }
-        // 记录开始时间到并发映射表
+        // 记录开始时间到并发映射表；宿主可能只调 start 而从不配对 end，静态表必须有界。
+        if (providerStartTimes.size >= MAX_PENDING_PROVIDER_STARTS) {
+            providerStartTimes.clear()
+        }
         providerStartTimes[providerName] = SystemClock.elapsedRealtime()
     }
 
@@ -661,5 +666,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
 
         /** ContentProvider 开始时间记录（ConcurrentHashMap 保证跨线程访问安全）。 */
         private val providerStartTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        /** 未配对 end 的 provider 开始时间上限，超出即丢弃整表而不是无界增长。 */
+        private const val MAX_PENDING_PROVIDER_STARTS = 256
     }
 }

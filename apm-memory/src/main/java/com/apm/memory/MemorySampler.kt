@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Debug
+import com.apm.core.Apm
 import com.apm.core.currentProcessNameCompat
 import java.io.File
 
@@ -92,7 +93,7 @@ internal class MemorySampler(private val context: Context) {
      * 文件格式示例：VmRSS:    123456 kB
      */
     private fun collectProcStatus(): ProcStatus {
-        return runCatching {
+        return try {
             var vmRss = 0L
             var vmPeak = 0L
             File(PROC_STATUS_PATH).forEachLine { line ->
@@ -102,7 +103,11 @@ internal class MemorySampler(private val context: Context) {
                 }
             }
             ProcStatus(vmRss, vmPeak)
-        }.getOrDefault(ProcStatus(0L, 0L))
+        } catch (error: Exception) {
+            // /proc/self/status 不可读时降级为 0，但必须可观测，否则 RSS 维度静默失效。
+            Apm.recordInternalError(ERROR_TAG_PROC_STATUS, error)
+            ProcStatus(0L, 0L)
+        }
     }
 
     /** 从 /proc 行中提取 KB 数值。格式："VmRSS:    123456 kB" */
@@ -128,6 +133,9 @@ internal class MemorySampler(private val context: Context) {
         private const val BYTES_PER_MB = 1024L * 1024L
         /** /proc/self/status 文件路径。 */
         private const val PROC_STATUS_PATH = "/proc/self/status"
+
+        /** 自监控 tag：解析 /proc/self/status 失败。 */
+        private const val ERROR_TAG_PROC_STATUS = "memory_proc_status"
         /** VmRSS 行前缀。 */
         private const val VMRSS_PREFIX = "VmRSS:"
         /** VmPeak 行前缀。 */

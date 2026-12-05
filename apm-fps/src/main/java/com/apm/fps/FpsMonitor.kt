@@ -24,7 +24,7 @@ internal fun shouldUseChoreographerFallback(frameMetricsRegistered: Boolean): Bo
  * - 设备刷新率自适应：90Hz/120Hz 设备自动调整帧时间基准
  * - FrameMetrics 各阶段耗时拆分：measure/layout、draw、sync、swapBuffers
  *
- * 线程安全：所有回调在主线程执行，统计数据通过 volatile/synchronized 保护。
+ * 线程安全：所有回调在主线程执行，统计数据仅在主线程回调中读写。
  */
 class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
 

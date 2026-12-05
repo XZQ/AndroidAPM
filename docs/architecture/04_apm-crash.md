@@ -1,6 +1,6 @@
 # apm-crash 模块
 
-> 同步日期：2026-11-14｜模块名：`crash`
+> 同步日期：2026-12-04｜模块名：`crash`
 
 ## 目的与入口
 
@@ -23,9 +23,9 @@
 - 加载 `libapm_crash.so`
 - JNI 静态绑定由 contract test 校验
 - `sigaction` 注册致命 signal
-- 默认恢复原 handler 并重抛，让系统生成 tombstone
+- 默认恢复原 handler 并重抛，让系统生成 tombstone；重抛返回后清除 handler 内的“处理中”标记，使同一 signal 的后续发生仍能进入处理链
 - `enableUnsafeNativeSignalCallback=true` 才允许 signal handler 中的 JNI callback，默认关闭
-- 下次启动扫描 tombstone 并发出事件
+- 下次启动扫描 tombstone 并发出事件；tombstone 事件走 `emitCriticalSync`（JNI 回调后立即 re-raise，异步队列可能来不及落盘）。扫描只读取每个文件前 1,024 字符，按文件名/大小/修改时间指纹去重，并只回看最近 60 秒内修改的文件，避免冷启动读取整段历史 tombstone。该回看窗口是进程级近似：系统 tombstone 目录不提供按进程过滤的元数据，其他进程的新 tombstone 也可能被读取，由 fingerprint 去重限制重复上报
 - `/data/tombstones/` 在生产设备通常受 SELinux 约束不可读；扫描不可达或异常时通过模块 logger 写入独立诊断 journal（各一条 WARN），不再静默跳过。公开 `checkRecentTombstone()` 签名保持不变，模块内部经 internal overload 接线 logger
 
 Native target 具备 16 KiB page-size linker alignment。

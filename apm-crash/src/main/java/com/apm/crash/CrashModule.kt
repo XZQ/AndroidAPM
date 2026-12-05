@@ -108,8 +108,9 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
             // 启动退出原因采集：读取系统记录的上一进程退出原因（API 30+）
             startExitReasonCollection()
         } catch (error: Exception) {
-            // 部分启动失败时 core 不会调用 onStop：必须在此恢复已安装的全局 handler，
-            // 否则它会携带旧上下文滞留整个进程生命周期，stop/撤回都无法移除。
+            // 启动失败时就地恢复已安装的全局 handler，不依赖 core 的失败清理时序；
+            // 否则它会携带旧上下文滞留整个进程生命周期。onStop 的恢复有 is CrashHandler 守卫，
+            // 因此 core 随后调用 onStop 不会二次覆盖宿主 handler。
             if (config.enableJavaCrash) {
                 Thread.setDefaultUncaughtExceptionHandler(previousHandler)
                 previousHandler = null

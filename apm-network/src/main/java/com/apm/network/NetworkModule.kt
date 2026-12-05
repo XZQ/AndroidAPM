@@ -230,7 +230,7 @@ class NetworkModule internal constructor(
         }
     }
 
-    /** 发送聚合统计事件并重置窗口。 */
+    /** 每累计 [NetworkConfig.aggregateWindowSize] 个请求发送一次自启动以来的累计统计事件（计数器不重置）。 */
     private fun emitAggregate() {
         val stats = getStats()
         reportSink.emit(NetworkReport(

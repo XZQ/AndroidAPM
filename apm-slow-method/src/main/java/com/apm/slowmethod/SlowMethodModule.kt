@@ -98,6 +98,8 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
         Looper.getMainLooper().setMessageLogging(looperPrinter)
         // 初始化 ASM 插桩 Tracer
         ApmSlowMethodTracer.init(config.thresholdMs)
+        // ASM 路径此前硬编码 800ms，与 Looper 路径的 config.severeThresholdMs 不一致。
+        ApmSlowMethodTracer.configureSevereThreshold(config.severeThresholdMs)
         apmContext?.logger?.d("SlowMethod module started, threshold=${config.thresholdMs}ms, sampling=${config.enableStackSampling}")
     }
 
@@ -368,8 +370,8 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
     companion object {
         /** 模块名。 */
         private const val MODULE_NAME = "slow_method"
-        /** 模块名引用（供 ApmSlowMethodTracer 使用）。 */
-        const val MODULE_NAME_REF = "slow_method"
+        /** 模块名引用（供 ApmSlowMethodTracer 使用），与 [MODULE_NAME] 共享同一常量以避免字面量漂移。 */
+        const val MODULE_NAME_REF = MODULE_NAME
         /** 慢方法检测事件名。 */
         private const val EVENT_SLOW_METHOD = "slow_method_detected"
         /** 热点方法事件名。 */

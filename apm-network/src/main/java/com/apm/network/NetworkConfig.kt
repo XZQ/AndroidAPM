@@ -16,8 +16,8 @@ data class NetworkConfig(
     companion object {
         /** 默认 payload 最大长度：10KB。 */
         private const val DEFAULT_MAX_PAYLOAD_SIZE = 10 * 1024
-        /** 默认慢请求阈值：3 秒。 */
-        private const val DEFAULT_SLOW_THRESHOLD_MS = 3000L
+        /** 默认慢请求阈值：3 秒；OkHttp 监听器工厂默认值共用此常量。 */
+        internal const val DEFAULT_SLOW_THRESHOLD_MS = 3000L
         /** 默认聚合窗口大小：100 条。 */
         private const val DEFAULT_AGGREGATE_WINDOW_SIZE = 100
     }

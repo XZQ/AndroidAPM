@@ -12,7 +12,14 @@ import android.database.sqlite.SQLiteOpenHelper
  *
  * WAL 模式启用以提高并发读写性能。
  */
-class EventDbHelper(context: Context, name: String = DATABASE_NAME, version: Int = DATABASE_VERSION) : SQLiteOpenHelper(context, name, null, version) {
+class EventDbHelper(
+    /** 宿主上下文，用于定位应用私有数据库目录。 */
+    context: Context,
+    /** 数据库文件名，默认 [DATABASE_NAME]。 */
+    name: String = DATABASE_NAME,
+    /** 数据库 schema 版本，默认 [DATABASE_VERSION]。 */
+    version: Int = DATABASE_VERSION
+) : SQLiteOpenHelper(context, name, null, version) {
 
     init {
         // WAL 模式：读不阻塞写，写不阻塞读。

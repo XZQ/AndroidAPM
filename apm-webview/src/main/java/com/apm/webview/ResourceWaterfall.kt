@@ -334,8 +334,9 @@ class ResourceWaterfall internal constructor(
         return try {
             // API 21+ 可获取状态码
             response.statusCode
-        } catch (_: Exception) {
-            // 低版本或异常情况下返回 0 表示未知
+        } catch (error: Exception) {
+            // 低版本或异常情况下返回 0 表示未知；降级必须可观测。
+            Apm.recordInternalError(ERROR_TAG_STATUS_CODE, error)
             0
         }
     }
@@ -355,7 +356,8 @@ class ResourceWaterfall internal constructor(
             // 遍历响应头查找 Content-Length
             val contentLength = headers[HEADER_CONTENT_LENGTH] ?: return 0L
             contentLength.toLongOrNull() ?: 0L
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Apm.recordInternalError(ERROR_TAG_CONTENT_LENGTH, error)
             0L
         }
     }
@@ -363,6 +365,12 @@ class ResourceWaterfall internal constructor(
     companion object {
         /** 模块名。 */
         private const val MODULE_WEBVIEW = "webview"
+
+        /** 自监控 tag：提取 HTTP 状态码失败。 */
+        private const val ERROR_TAG_STATUS_CODE = "webview_status_code"
+
+        /** 自监控 tag：提取 Content-Length 失败。 */
+        private const val ERROR_TAG_CONTENT_LENGTH = "webview_content_length"
 
         /** 慢资源事件。 */
         private const val EVENT_SLOW_RESOURCE = "slow_resource"

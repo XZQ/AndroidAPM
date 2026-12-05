@@ -1,5 +1,7 @@
 package com.apm.core
 
+import android.os.HandlerThread
+import android.os.Process
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -75,6 +77,24 @@ object ApmExecutors {
     fun startThread(name: String, priority: Int = Thread.MIN_PRIORITY, block: Runnable): Thread = Thread(block, normalizeName(name)).apply {
         isDaemon = true
         this.priority = priority
+        start()
+    }
+
+    /**
+     * 创建并启动一个命名 daemon HandlerThread。
+     *
+     * @param name 线程名
+     * @param androidPriority Android OS 线程优先级（`Process.THREAD_PRIORITY_*`）。
+     *   注意它与 Java 线程优先级 [PRIORITY_BACKGROUND]/[PRIORITY_MEASUREMENT] 不是同一量纲，
+     *   不能互相代入。
+     * @return 已启动的 HandlerThread
+     */
+    fun newHandlerThread(
+        name: String,
+        androidPriority: Int = Process.THREAD_PRIORITY_DEFAULT
+    ): HandlerThread = HandlerThread(normalizeName(name), androidPriority).apply {
+        // daemon：与 SDK 线程治理一致，绝不阻止宿主进程/JVM 退出。
+        isDaemon = true
         start()
     }
 

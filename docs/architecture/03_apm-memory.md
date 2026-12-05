@@ -1,6 +1,6 @@
 # apm-memory 模块
 
-> 同步日期：2026-11-26｜模块名：`memory`
+> 同步日期：2026-12-04｜模块名：`memory`
 
 ## 目的与入口
 
@@ -14,10 +14,11 @@
 - `ActivityLeakDetector`：destroy 后 WeakReference + delayed GC/check
 - `FragmentLeakDetector`：Fragment 生命周期
 - `ViewModelLeakDetector`：检查非 `Application` 的 `Context` 或 `View` 持有（排除 `AndroidViewModel` 进程级 `Application` 引用）
-- `OomMonitor`：heap/PSS/native/system trim 阈值
+- `OomMonitor`：heap/PSS/native/system trim 阈值；系统 low-memory 与 trim 回调采用边沿触发，只在进入/退出告警状态时上报一次，并附带当时的 `systemAvailMemKb` / `lowMemThresholdKb`，不随每次广播重复上报同一状态
 - `HprofDumper`：直接或可选 fork dump、可选 strip，模块启动与每次成功 dump 后清理，raw/strip 合计最多保留 5 个文件；当前报告文件优先保留，独占临时路径避免同毫秒覆盖
 - `HprofStripProcessor`：以 8 KiB 缓冲流式解析 4/8 字节 ID 与 ART heap/root/class/array 布局，保留结构并等长清零 primitive payload；不缩减文件大小。非法 header/record/type、截断或取消返回失败并删除部分输出
 - `NativeHeapMonitor`：`Debug.getNativeHeapAllocatedSize`
+- `MemorySampler`：`/proc/self/status` 不可读时 PSS/RSS 维度降级为 0 并记为 `memory_proc_status` internal error，避免 RSS 维度静默失效
 
 ## 主要默认值
 
@@ -41,7 +42,7 @@
 
 ## 线程与资源
 
-周期采样和 leak check 使用 `ApmExecutors`/HandlerThread；Hprof dump 使用后台 executor。Hprof 是大文件操作，默认关闭并有 cooldown/文件数限制。模块关闭会丢弃排队 dump，永久关闭最终文件/事件交接；无法中断的 ART dump 返回后删除迟到产物，旧上下文不进入新 runtime。fork dump 依赖设备/ART 兼容性，失败回退直接 dump。
+周期采样和 leak check 使用 `ApmExecutors`/HandlerThread（leak check 队列与栈采样线程统一经 `ApmExecutors.newHandlerThread` 创建，与 SDK daemon/命名/优先级策略一致）；Hprof dump 使用后台 executor。Hprof 是大文件操作，默认关闭并有 cooldown/文件数限制。模块关闭会丢弃排队 dump，永久关闭最终文件/事件交接；无法中断的 ART dump 返回后删除迟到产物，旧上下文不进入新 runtime。fork dump 依赖设备/ART 兼容性，失败回退直接 dump。
 
 ## 降级与边界
 

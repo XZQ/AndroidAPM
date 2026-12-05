@@ -1,6 +1,6 @@
 # apm-slow-method 与 apm-plugin
 
-> 同步日期：2026-11-30｜运行时模块：`slow_method`
+> 同步日期：2026-12-04｜运行时模块：`slow_method`
 
 ## 三条观测路径
 
@@ -33,7 +33,9 @@ AGP instrumentation scope PROJECT
 
 ## 运行时 tracer
 
-`ApmSlowMethodTracer` 使用 ThreadLocal stack 配对 enter/exit，默认阈值 300ms，hot-method map 上限 100。事件：`slow_method_instrumented`。
+`ApmSlowMethodTracer` 使用 ThreadLocal 帧栈配对 enter/exit，默认阈值 300ms，hot-method map 上限 100。帧栈用并行数组（签名/进入时刻）实现，每次方法入口不分配 `Pair`、不装箱 `Long`，也不使用带同步的 `java.util.Stack`；弹出槽位立即置空以释放签名引用，深度超过初始 32 帧时按 2 倍摊销扩容。`configureSevereThreshold()` 由 `SlowMethodModule` 在启动时同步模块配置，使 ASM 插桩路径与 Looper 路径使用同一 severe 阈值（默认 800ms）。事件：`slow_method_instrumented`。
+
+ASM 转换失败时保留原始字节码以免中断宿主编译，但会通过 Gradle logger 输出可见 warning（最多逐条 20 次，之后只输出一次汇总），插桩回归不再静默丢失慢方法能力。
 
 Module 事件：`slow_method_detected`, `hot_methods_detected`。
 

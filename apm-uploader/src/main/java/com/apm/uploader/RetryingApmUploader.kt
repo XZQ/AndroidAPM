@@ -128,6 +128,16 @@ class RetryingApmUploader(
     @Volatile
     private var running = true
 
+    /** 串行化关闭唤醒与在途标记，避免中断恰好落在一次传输交换上。 */
+    private val transportGate = Any()
+
+    /** 是否正处在底层传输交换中；关闭时据此决定是否唤醒工作线程。 */
+    private var transportInFlight = false
+
+    /** 唯一 drain 工作线程，用于在空闲 poll 上定向唤醒。 */
+    @Volatile
+    private var workerThread: Thread? = null
+
     init {
         // 启动上传工作线程
         executor.execute { processLoop() }
@@ -176,8 +186,14 @@ class RetryingApmUploader(
             }
         }
         retryScheduler.shutdownNow()
-        // Wake poll/sleep so the worker can drain already accepted events.
-        executor.shutdownNow()
+        // 只唤醒空闲 poll：在途传输不被打断，否则一次可能已被服务端接收的交付会被误判为失败，
+        // 并在 !running 分支静默丢批。剩余队列仍由工作线程有界 drain。
+        executor.shutdown()
+        synchronized(transportGate) {
+            if (!transportInFlight) {
+                workerThread?.interrupt()
+            }
+        }
         try {
             if (!executor.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 logger.w("Uploader did not drain within ${SHUTDOWN_TIMEOUT_MS}ms")
@@ -185,11 +201,17 @@ class RetryingApmUploader(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+        var abandoned = 0
         synchronized(acceptanceLock) {
             // An uncooperative delegate must not retain queued payloads after the drain deadline.
             for (pending in pendingUploads.toList()) {
                 completeLocked(pending)
+                abandoned++
             }
+        }
+        if (abandoned > 0) {
+            // 关闭期限后仍未交付的事件是真实丢失，必须可见而不是静默释放容量。
+            logger.w("Uploader shutdown abandoned $abandoned undelivered event(s)")
         }
         delegate.shutdown()
     }
@@ -200,6 +222,17 @@ class RetryingApmUploader(
      * @return accepted events waiting for upload
      */
     fun queueSize(): Int = queue.size
+
+    /**
+     * 透传底层传输层的退出证据，并叠加自身是否仍持有未交付事件。
+     *
+     * @return true 表示传输层与本地队列都已清空，false 表示仍有在途工作，null 表示底层未知
+     */
+    override fun isUploadWorkerStopped(): Boolean? {
+        val delegateComplete = delegate.isUploadWorkerStopped() ?: return null
+        val localDrained = synchronized(acceptanceLock) { pendingUploads.isEmpty() }
+        return delegateComplete && localDrained
+    }
 
     /**
      * Evicts one lower-priority event when the queue is full.
@@ -247,6 +280,7 @@ class RetryingApmUploader(
      * 3. 调用底层上传器发送，失败时按重试策略重试
      */
     private fun processLoop() {
+        workerThread = Thread.currentThread()
         val batch = mutableListOf<PendingUpload>()
         // running=false 后仍处理完队列中剩余事件
         while (running || queue.isNotEmpty()) {
@@ -291,12 +325,21 @@ class RetryingApmUploader(
      */
     private fun uploadBatchAttempt(pendingBatch: List<PendingUpload>) {
         val events = pendingBatch.map(PendingUpload::event)
+        // 关闭唤醒可能残留中断标记；drain 阶段的传输先清除它，避免把一次交付误判为失败。
+        if (!running) {
+            Thread.interrupted()
+        }
         val uploadSucceeded = try {
-            // 只有整批事件都被底层 uploader 成功接收时才算本轮成功。
-            if (delegate is BatchApmUploader) {
-                delegate.uploadBatch(events)
-            } else {
-                events.all { delegate.upload(it) }
+            synchronized(transportGate) { transportInFlight = true }
+            try {
+                // 只有整批事件都被底层 uploader 成功接收时才算本轮成功。
+                if (delegate is BatchApmUploader) {
+                    delegate.uploadBatch(events)
+                } else {
+                    events.all { delegate.upload(it) }
+                }
+            } finally {
+                synchronized(transportGate) { transportInFlight = false }
             }
         } catch (e: Exception) {
             // 传输异常按失败处理，走统一重投逻辑
@@ -311,15 +354,21 @@ class RetryingApmUploader(
             0L
         }
         var exhaustedDrops = 0
+        var shutdownAbandoned = 0
         synchronized(acceptanceLock) {
             for (pending in pendingBatch) {
                 if (pending !in pendingUploads) continue
                 val nextAttempt = pending.attempt + 1
                 if (uploadSucceeded || !running || nextAttempt > retryPolicy.maxRetries) {
                     // Capacity belongs to the event until success, exhaustion, eviction, or shutdown.
-                    if (!uploadSucceeded && running) {
-                        // 分支条件已蕴含 nextAttempt > maxRetries：重试耗尽是真实丢失，按批可见。
-                        exhaustedDrops++
+                    if (!uploadSucceeded) {
+                        if (running) {
+                            // 分支条件已蕴含 nextAttempt > maxRetries：重试耗尽是真实丢失，按批可见。
+                            exhaustedDrops++
+                        } else {
+                            // 关闭时在途批次未能交付同样是真实丢失，不能静默释放容量。
+                            shutdownAbandoned++
+                        }
                     }
                     completeLocked(pending)
                     continue
@@ -327,9 +376,10 @@ class RetryingApmUploader(
                 pending.attempt = nextAttempt
                 pending.state = UploadState.RETRY_WAIT
                 // 下限钳制：baseDelayMs=0 或退化策略不能把失败批次变成无间隔热循环。
+                // 服务端提示同样钳制到上限，避免单个异常 Retry-After 把事件冻结到进程退出。
                 val delay = maxOf(
                     retryPolicy.delayForAttempt(nextAttempt),
-                    retryHintMs,
+                    retryHintMs.coerceAtMost(MAX_RETRY_HINT_MS),
                     MIN_RETRY_DELAY_MS
                 )
                 try {
@@ -348,6 +398,9 @@ class RetryingApmUploader(
         if (exhaustedDrops > 0) {
             // 重试耗尽按批汇总告警：丢失必须可见，且不在锁内做日志 IO。
             logger.w("Upload retries exhausted (${retryPolicy.maxRetries}); dropped $exhaustedDrops event(s)")
+        }
+        if (shutdownAbandoned > 0) {
+            logger.w("Uploader shutdown abandoned $shutdownAbandoned in-flight event(s)")
         }
     }
 
@@ -439,5 +492,8 @@ class RetryingApmUploader(
 
         /** Lower retry-delay bound that prevents a zero-delay hot loop without inflating tuned delays. */
         private const val MIN_RETRY_DELAY_MS = 1L
+
+        /** Upper bound applied to a server-supplied retry hint so one response cannot park an event indefinitely. */
+        private const val MAX_RETRY_HINT_MS = 60_000L
     }
 }

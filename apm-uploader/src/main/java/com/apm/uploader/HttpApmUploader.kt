@@ -100,6 +100,9 @@ class HttpApmUploader(
         stopped && activeConnections.isEmpty()
     }
 
+    /** Exposes the existing shutdown evidence through the nullable [ApmUploader] capability. */
+    override fun isUploadWorkerStopped(): Boolean? = isShutdownComplete()
+
     /** Rejects identity-incompatible durable rows without changing their historical identity. */
     override fun rejectionReason(event: ApmEvent): UploadRejectionReason? {
         if (serializationFormat == SerializationFormat.PROTOBUF_ENVELOPE_V2 ||
@@ -144,12 +147,6 @@ class HttpApmUploader(
      */
     override fun retryAfterHintMs(): Long? = lastRetryAfterMs
 
-    /**
-     * 上传单条事件到远端服务器。
-     * 根据 [serializationFormat] 选择 Line Protocol 或 Protobuf 编码。
-     *
-     * @param event 要上传的 APM 事件
-     */
     /**
      * 批量上传多条事件。
      * 根据 [serializationFormat] 选择编码方式，一次性发送减少 HTTP 请求数。
@@ -313,10 +310,15 @@ class HttpApmUploader(
             val responseCode = connection.responseCode
             if (stopped) return false
 
-            // 仅尝试排空已经可读的有界正文；其他正文主动断开，避免占用交付 worker。
-            if (!drainResponse(connection, responseCode)) {
-                // ACK uses headers only. A large or trickling body must not monopolize delivery.
-                disconnectSafely(connection)
+            // 仅尝试排空已经可读的有界正文；4xx 同时提取受限安全错误码辅助排障（单次排空）。
+            val clientErrorCode = if (responseCode in HTTP_CLIENT_ERROR until HTTP_SERVER_ERROR) {
+                captureClientErrorCodeIfAvailable(connection, responseCode)
+            } else {
+                if (!drainResponse(connection, responseCode)) {
+                    // ACK uses headers only. A large or trickling body must not monopolize delivery.
+                    disconnectSafely(connection)
+                }
+                null
             }
 
             // 限流/服务不可用时解析服务端建议的重试延迟，其余情况清除旧提示
@@ -341,7 +343,8 @@ class HttpApmUploader(
                 }
                 // 限流：429
                 responseCode == HTTP_TOO_MANY_REQUESTS -> {
-                    logger.w("Server rate limited: $responseCode retryAfterMs=$lastRetryAfterMs")
+                    val codeSuffix = clientErrorCode?.let { " code=$it" }.orEmpty()
+                    logger.w("Server rate limited: $responseCode retryAfterMs=$lastRetryAfterMs$codeSuffix")
                     false
                 }
                 // 服务端错误：5xx
@@ -351,7 +354,8 @@ class HttpApmUploader(
                 }
                 // 其他错误
                 else -> {
-                    logger.w("Upload failed: HTTP $responseCode")
+                    val codeSuffix = clientErrorCode?.let { " code=$it" }.orEmpty()
+                    logger.w("Upload failed: HTTP $responseCode$codeSuffix")
                     false
                 }
             }
@@ -359,6 +363,8 @@ class HttpApmUploader(
             // 网络异常（DNS、连接超时、读取超时等）：
             // 交换未完成，此时断开连接释放底层 socket
             logger.e("HTTP upload error: ${e.message}")
+            // 交换未完成，服务端没有给出新建议；清除旧的 429/503 提示避免后续失败复用。
+            lastRetryAfterMs = null
             connection?.let(::disconnectSafely)
             return false
         } finally {
@@ -480,6 +486,40 @@ class HttpApmUploader(
     }
 
     /**
+     * Drains an immediately readable 4xx error body via [drainResponse] and extracts at most
+     * a bounded machine-readable JSON `code` token for troubleshooting without logging PII/text.
+     *
+     * @param connection active HTTP connection
+     * @param responseCode HTTP status code already read
+     * @return sanitized safe `code` token on 4xx responses, or null when absent/unreadable/non-4xx
+     */
+    private fun captureClientErrorCodeIfAvailable(
+        connection: HttpURLConnection,
+        responseCode: Int
+    ): String? {
+        if (responseCode !in HTTP_CLIENT_ERROR until HTTP_SERVER_ERROR) {
+            return null
+        }
+        val snippet = ByteArray(MAX_ERROR_CODE_CAPTURE_BYTES)
+        var capturedBytes = 0
+        val drained = drainResponse(connection, responseCode) { chunk, count ->
+            if (capturedBytes < snippet.size) {
+                val toCopy = minOf(count, snippet.size - capturedBytes)
+                System.arraycopy(chunk, 0, snippet, capturedBytes, toCopy)
+                capturedBytes += toCopy
+            }
+        }
+        if (!drained) {
+            disconnectSafely(connection)
+        }
+        if (capturedBytes <= 0) {
+            return null
+        }
+        val match = ERROR_CODE_JSON_REGEX.find(String(snippet, 0, capturedBytes, Charsets.UTF_8))
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    /**
      * Best-effort drain of a small, immediately available response body for connection reuse.
      *
      * Transfer framing, compression, unknown/large bodies, or unavailable bytes abandon reuse.
@@ -487,9 +527,14 @@ class HttpApmUploader(
      *
      * @param connection 当前 HTTP 连接
      * @param responseCode 已读取的响应码
+     * @param onChunk optional consumer invoked for each immediately read chunk before discarding
      * @return true when no body remains; false when the connection must be discarded
      */
-    private fun drainResponse(connection: HttpURLConnection, responseCode: Int): Boolean {
+    private fun drainResponse(
+        connection: HttpURLConnection,
+        responseCode: Int,
+        onChunk: ((ByteArray, Int) -> Unit)? = null
+    ): Boolean {
         try {
             if (connection.getHeaderField(HEADER_TRANSFER_ENCODING) != null) {
                 // Transfer-Encoding overrides Content-Length; chunk framing can wait even with available bytes.
@@ -528,6 +573,7 @@ class HttpApmUploader(
                         reachedEof = true
                         return true
                     }
+                    onChunk?.invoke(buffer, count)
                     remainingBytes -= count
                 }
                 reachedEof = remainingBytes == 0
@@ -655,6 +701,12 @@ class HttpApmUploader(
 
         /** Maximum response bytes discarded for optional connection reuse. */
         private const val MAX_RESPONSE_DRAIN_BYTES = 64 * 1024
+
+        /** Maximum bytes buffered from a 4xx error response solely to read its machine code. */
+        private const val MAX_ERROR_CODE_CAPTURE_BYTES = 512
+
+        /** Matches only short alphanumeric/punctuated JSON error codes so messages or PII never log. */
+        private val ERROR_CODE_JSON_REGEX = Regex(""""code"\s*:\s*"([A-Za-z0-9_.:-]{1,64})"""")
 
         /** Monotonic CPU/drain deadline; unavailable bytes cause immediate disconnect instead of waiting. */
         private const val MAX_RESPONSE_DRAIN_MS = 1_000L

@@ -1,10 +1,12 @@
 public abstract interface class com/apm/uploader/ApmUploader {
+	public fun isUploadWorkerStopped ()Ljava/lang/Boolean;
 	public fun retryAfterHintMs ()Ljava/lang/Long;
 	public fun shutdown ()V
 	public abstract fun upload (Lcom/apm/model/ApmEvent;)Z
 }
 
 public final class com/apm/uploader/ApmUploader$DefaultImpls {
+	public static fun isUploadWorkerStopped (Lcom/apm/uploader/ApmUploader;)Ljava/lang/Boolean;
 	public static fun retryAfterHintMs (Lcom/apm/uploader/ApmUploader;)Ljava/lang/Long;
 	public static fun shutdown (Lcom/apm/uploader/ApmUploader;)V
 }
@@ -15,6 +17,7 @@ public abstract interface class com/apm/uploader/BatchApmUploader : com/apm/uplo
 }
 
 public final class com/apm/uploader/BatchApmUploader$DefaultImpls {
+	public static fun isUploadWorkerStopped (Lcom/apm/uploader/BatchApmUploader;)Ljava/lang/Boolean;
 	public static fun retryAfterHintMs (Lcom/apm/uploader/BatchApmUploader;)Ljava/lang/Long;
 	public static fun shutdown (Lcom/apm/uploader/BatchApmUploader;)V
 	public static fun upload (Lcom/apm/uploader/BatchApmUploader;Lcom/apm/model/ApmEvent;)Z
@@ -27,6 +30,7 @@ public final class com/apm/uploader/HttpApmUploader : com/apm/uploader/BatchApmU
 	public fun <init> (Ljava/lang/String;Lcom/apm/uploader/HttpEndpointProvider;Ljava/util/Map;Lcom/apm/uploader/HttpHeaderProvider;IIZLcom/apm/model/SerializationFormat;Lcom/apm/uploader/UploaderLogger;Lcom/apm/model/ApmResourceContext;I)V
 	public synthetic fun <init> (Ljava/lang/String;Lcom/apm/uploader/HttpEndpointProvider;Ljava/util/Map;Lcom/apm/uploader/HttpHeaderProvider;IIZLcom/apm/model/SerializationFormat;Lcom/apm/uploader/UploaderLogger;Lcom/apm/model/ApmResourceContext;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun isShutdownComplete ()Z
+	public fun isUploadWorkerStopped ()Ljava/lang/Boolean;
 	public fun rejectionReason (Lcom/apm/model/ApmEvent;)Lcom/apm/uploader/UploadRejectionReason;
 	public fun retryAfterHintMs ()Ljava/lang/Long;
 	public fun shutdown ()V
@@ -60,6 +64,7 @@ public final class com/apm/uploader/LogcatApmUploader : com/apm/uploader/ApmUplo
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;)V
 	public synthetic fun <init> (Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun isUploadWorkerStopped ()Ljava/lang/Boolean;
 	public fun retryAfterHintMs ()Ljava/lang/Long;
 	public fun shutdown ()V
 	public fun upload (Lcom/apm/model/ApmEvent;)Z
@@ -96,6 +101,7 @@ public final class com/apm/uploader/RetryingApmUploader : com/apm/uploader/ApmUp
 	public static final field Companion Lcom/apm/uploader/RetryingApmUploader$Companion;
 	public fun <init> (Lcom/apm/uploader/ApmUploader;Lcom/apm/uploader/RetryPolicy;IJLcom/apm/uploader/UploaderLogger;)V
 	public synthetic fun <init> (Lcom/apm/uploader/ApmUploader;Lcom/apm/uploader/RetryPolicy;IJLcom/apm/uploader/UploaderLogger;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun isUploadWorkerStopped ()Ljava/lang/Boolean;
 	public final fun queueSize ()I
 	public fun retryAfterHintMs ()Ljava/lang/Long;
 	public fun shutdown ()V
@@ -136,6 +142,7 @@ public abstract interface class com/apm/uploader/ValidatingApmUploader : com/apm
 }
 
 public final class com/apm/uploader/ValidatingApmUploader$DefaultImpls {
+	public static fun isUploadWorkerStopped (Lcom/apm/uploader/ValidatingApmUploader;)Ljava/lang/Boolean;
 	public static fun retryAfterHintMs (Lcom/apm/uploader/ValidatingApmUploader;)Ljava/lang/Long;
 	public static fun shutdown (Lcom/apm/uploader/ValidatingApmUploader;)V
 }

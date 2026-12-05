@@ -33,12 +33,17 @@ class StackFingerprinter(
      * @param event 要检查的事件
      * @return 去重结果：[DedupResult.New] 表示首次出现，[DedupResult.Duplicate] 表示重复
      */
+    @Deprecated(
+        message = "运行时重复 ALERT 由 EventAggregator 的 duplicate_delta 增量摘要处理，本入口没有生产调用方；计划于 0.3.0 移除。"
+    )
+    @Suppress("DEPRECATION")
     fun check(event: ApmEvent): DedupResult {
         return checkAt(event, ApmClock.monotonicTimeMillis())
     }
 
     /** Performs one deterministic check at the supplied monotonic time. */
     @Synchronized
+    @Suppress("DEPRECATION")
     internal fun checkAt(event: ApmEvent, nowElapsedMs: Long): DedupResult {
         val fingerprint = fingerprintOf(event) ?: return DedupResult.New
         val now = nowElapsedMs
@@ -112,6 +117,9 @@ class StackFingerprinter(
     }
 
     /** 去重结果。 */
+    @Deprecated(
+        message = "仅服务于已弃用的 check/checkAt 去重入口；计划于 0.3.0 随之移除。"
+    )
     sealed class DedupResult {
         /** 首次出现（或窗口外再次出现），应正常上报。 */
         object New : DedupResult()

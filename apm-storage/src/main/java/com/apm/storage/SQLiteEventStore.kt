@@ -379,17 +379,20 @@ class SQLiteEventStore(
                 // 全部选中行（含随后可能被判定损坏的行）在同一事务内完成租约；
                 // 损坏行在提交后的第二个小事务中删除，最终状态与旧实现一致
                 val claimedIds = rawRows.map(RawClaimedRow::id)
-                val placeholders = claimedIds.joinToString(",") { "?" }
                 val values = ContentValues().apply {
                     put(COLUMN_LEASE_OWNER, ownerId)
                     put(COLUMN_LEASE_EXPIRES_AT, leaseExpiresAt)
                 }
-                db.update(
-                    TABLE_NAME,
-                    values,
-                    "$COLUMN_ID IN ($placeholders)",
-                    claimedIds.map(Long::toString).toTypedArray()
-                )
+                // 分块绑定保持低于 Android SQLite 变量上限；同一事务内仍是一次原子租约。
+                for (idChunk in claimedIds.chunked(MAX_IDS_PER_STATEMENT)) {
+                    val placeholders = idChunk.joinToString(",") { "?" }
+                    db.update(
+                        TABLE_NAME,
+                        values,
+                        "$COLUMN_ID IN ($placeholders)",
+                        idChunk.map(Long::toString).toTypedArray()
+                    )
+                }
             }
             db.setTransactionSuccessful()
         } finally {
@@ -442,13 +445,18 @@ class SQLiteEventStore(
             return 0
         }
         val db = dbHelper.writableDatabase
-        val placeholders = ids.joinToString(",") { "?" }
-        val arguments = ids.map(Long::toString) + ownerId
-        return deleteAndAccount(
-            db = db,
-            selection = "$COLUMN_ID IN ($placeholders) AND $COLUMN_LEASE_OWNER = ?",
-            selectionArgs = arguments.toTypedArray()
-        )
+        var deleted = 0
+        // 每块独立测量并扣减缓存，宿主批量大小不受 SQLite 绑定变量上限约束。
+        for (idChunk in ids.chunked(MAX_IDS_PER_STATEMENT)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            val arguments = idChunk.map(Long::toString) + ownerId
+            deleted += deleteAndAccount(
+                db = db,
+                selection = "$COLUMN_ID IN ($placeholders) AND $COLUMN_LEASE_OWNER = ?",
+                selectionArgs = arguments.toTypedArray()
+            )
+        }
+        return deleted
     }
 
     /** Increments retry count and releases only rows owned by the caller. */
@@ -458,14 +466,16 @@ class SQLiteEventStore(
         if (ids.isEmpty()) {
             return
         }
-        val placeholders = ids.joinToString(",") { "?" }
-        val arguments = ids.map(Long::toString) + ownerId
-        dbHelper.writableDatabase.execSQL(
-            "UPDATE $TABLE_NAME SET $COLUMN_RETRY_COUNT = $COLUMN_RETRY_COUNT + 1, " +
-                "$COLUMN_LEASE_OWNER = NULL, $COLUMN_LEASE_EXPIRES_AT = $NO_LEASE_EXPIRY " +
-                "WHERE $COLUMN_ID IN ($placeholders) AND $COLUMN_LEASE_OWNER = ?",
-            arguments.toTypedArray()
-        )
+        for (idChunk in ids.chunked(MAX_IDS_PER_STATEMENT)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            val arguments = idChunk.map(Long::toString) + ownerId
+            dbHelper.writableDatabase.execSQL(
+                "UPDATE $TABLE_NAME SET $COLUMN_RETRY_COUNT = $COLUMN_RETRY_COUNT + 1, " +
+                    "$COLUMN_LEASE_OWNER = NULL, $COLUMN_LEASE_EXPIRES_AT = $NO_LEASE_EXPIRY " +
+                    "WHERE $COLUMN_ID IN ($placeholders) AND $COLUMN_LEASE_OWNER = ?",
+                arguments.toTypedArray()
+            )
+        }
     }
 
     /** Releases every active lease belonging to one worker. */
@@ -506,12 +516,16 @@ class SQLiteEventStore(
             return 0
         }
         val db = dbHelper.writableDatabase
-        val placeholders = ids.joinToString(",") { "?" }
-        return deleteAndAccount(
-            db = db,
-            selection = "$COLUMN_ID IN ($placeholders)",
-            selectionArgs = ids.map(Long::toString).toTypedArray()
-        )
+        var deleted = 0
+        for (idChunk in ids.chunked(MAX_IDS_PER_STATEMENT)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            deleted += deleteAndAccount(
+                db = db,
+                selection = "$COLUMN_ID IN ($placeholders)",
+                selectionArgs = idChunk.map(Long::toString).toTypedArray()
+            )
+        }
+        return deleted
     }
 
     /**
@@ -525,12 +539,14 @@ class SQLiteEventStore(
             return
         }
         val db = dbHelper.writableDatabase
-        val placeholders = ids.joinToString(",") { "?" }
-        db.execSQL(
-            "UPDATE $TABLE_NAME SET $COLUMN_RETRY_COUNT = $COLUMN_RETRY_COUNT + 1 " +
-                "WHERE $COLUMN_ID IN ($placeholders)",
-            ids.map { it.toString() }.toTypedArray()
-        )
+        for (idChunk in ids.chunked(MAX_IDS_PER_STATEMENT)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            db.execSQL(
+                "UPDATE $TABLE_NAME SET $COLUMN_RETRY_COUNT = $COLUMN_RETRY_COUNT + 1 " +
+                    "WHERE $COLUMN_ID IN ($placeholders)",
+                idChunk.map { it.toString() }.toTypedArray()
+            )
+        }
     }
 
     /**
@@ -691,7 +707,7 @@ class SQLiteEventStore(
                 }
 
                 // Chunking stays below conservative Android SQLite bind-variable limits.
-                for (idChunk in idsToDelete.chunked(TRIM_DELETE_BATCH_SIZE)) {
+                for (idChunk in idsToDelete.chunked(MAX_IDS_PER_STATEMENT)) {
                     val placeholders = idChunk.joinToString(",") { "?" }
                     val arguments = idChunk.map(Long::toString) + nowMs.toString()
                     deleted += db.delete(
@@ -869,12 +885,16 @@ class SQLiteEventStore(
         if (ids.isEmpty()) {
             return 0
         }
-        val placeholders = ids.joinToString(",") { "?" }
-        return db.delete(
-            TABLE_NAME,
-            "$COLUMN_ID IN ($placeholders)",
-            ids.map(Long::toString).toTypedArray()
-        )
+        var deleted = 0
+        for (idChunk in ids.chunked(MAX_IDS_PER_STATEMENT)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            deleted += db.delete(
+                TABLE_NAME,
+                "$COLUMN_ID IN ($placeholders)",
+                idChunk.map(Long::toString).toTypedArray()
+            )
+        }
+        return deleted
     }
 
     /**
@@ -1000,8 +1020,8 @@ class SQLiteEventStore(
         /** 每写入多少条后重同步行数和 payload 字节缓存。 */
         private const val STATISTICS_RESYNC_INTERVAL = 64
 
-        /** 单次容量淘汰删除绑定的最大 ID 数，保守低于 Android SQLite 常见变量上限。 */
-        private const val TRIM_DELETE_BATCH_SIZE = 500
+        /** 单条 ID-IN 语句绑定的最大 ID 数，保守低于 Android SQLite 常见变量上限（API 24-27 为 999）。 */
+        private const val MAX_IDS_PER_STATEMENT = 500
 
         /** SQLite-owned AUTOINCREMENT metadata table and columns. */
         private const val SQLITE_SEQUENCE_TABLE = "sqlite_sequence"

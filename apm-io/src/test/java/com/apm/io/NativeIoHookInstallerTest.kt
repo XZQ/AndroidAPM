@@ -9,12 +9,24 @@ import org.junit.Test
  */
 class NativeIoHookInstallerTest {
 
-    /** JNI 库缺失时应返回 false 让调用方降级到 Java 代理。 */
+    /** JNI 库或可选原生引擎（如 libxhook.so）缺失时应返回 false 降级到 Java 代理。 */
     @Test
     fun `install returns false when native library is missing`() {
         val installer = NativeIoHookInstaller(
             loadLibrary = { throw UnsatisfiedLinkError("missing") },
             installHooks = { error("install should not run") },
+            uninstallHooks = { error("uninstall should not run") }
+        )
+
+        assertFalse(installer.install())
+    }
+
+    /** Optional libxhook.so missing after JNI library load degrades cleanly without failing. */
+    @Test
+    fun `install returns false when hook engine throws UnsatisfiedLinkError`() {
+        val installer = NativeIoHookInstaller(
+            loadLibrary = { },
+            installHooks = { throw UnsatisfiedLinkError("libxhook.so missing") },
             uninstallHooks = { error("uninstall should not run") }
         )
 

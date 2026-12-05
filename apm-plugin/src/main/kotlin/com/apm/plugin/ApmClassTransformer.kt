@@ -6,8 +6,10 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Label
 import org.objectweb.asm.commons.AdviceAdapter
+import org.gradle.api.logging.Logging
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.jar.JarEntry
 import java.util.jar.JarFile
 import java.util.jar.JarOutputStream
@@ -35,6 +37,14 @@ object ApmClassTransformer {
     private const val PACKAGE_SEPARATOR = '.'
     /** Catch-all handler 栈中的异常类型（JVM 内部格式）。 */
     private const val JAVA_LANG_THROWABLE = "java/lang/Throwable"
+    /** 逐条输出插桩失败告警的上限，超过后只输出一次汇总，避免异常字节码刷屏构建日志。 */
+    private const val MAX_LOGGED_TRANSFORM_FAILURES = 20
+
+    /** Gradle 日志器：插桩降级必须对构建可见，不能让慢方法能力静默消失。 */
+    private val logger = Logging.getLogger(ApmClassTransformer::class.java)
+
+    /** 已输出的插桩失败告警数量，用于抑制重复刷屏。 */
+    private val loggedTransformFailures = AtomicInteger(0)
 
     /**
      * 创建可复用的 ASM ClassVisitor。
@@ -192,8 +202,33 @@ object ApmClassTransformer {
             classReader.accept(visitor, ClassReader.EXPAND_FRAMES)
             return classWriter.toByteArray()
         } catch (e: Exception) {
-            // ASM 插桩失败时返回原始字节码，避免编译中断
+            // 保留原始字节码以免中断宿主编译，但必须输出可见告警，否则插桩回归会静默丢失慢方法能力。
+            reportTransformFailure(fullClassName, e)
             return bytes
+        }
+    }
+
+    /**
+     * 输出一次插桩失败告警，并在超过上限后只输出一次汇总。
+     *
+     * @param className 插桩失败的类名。
+     * @param error 触发降级的异常。
+     */
+    private fun reportTransformFailure(className: String, error: Exception) {
+        val logged = loggedTransformFailures.incrementAndGet()
+        if (logged <= MAX_LOGGED_TRANSFORM_FAILURES) {
+            logger.warn(
+                "[apm-slow-method] 插桩失败，已保留原始字节码：{} ({})",
+                className,
+                error.toString()
+            )
+            return
+        }
+        if (logged == MAX_LOGGED_TRANSFORM_FAILURES + 1) {
+            logger.warn(
+                "[apm-slow-method] 插桩失败超过 {} 次，后续失败不再逐条输出。",
+                MAX_LOGGED_TRANSFORM_FAILURES
+            )
         }
     }
 

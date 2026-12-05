@@ -1,6 +1,6 @@
 # AndroidAPM 公共 API 兼容策略
 
-> 同步日期：2026-11-26｜当前 SDK 版本：0.2.0
+> 同步日期：2026-12-04｜当前 SDK 版本：0.2.0
 
 ## 目标与范围
 
@@ -87,7 +87,7 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 
 ## 2026-11-26（0.2.0）弃用 API 清理记录
 
-按 `0.x.0` minor 版本规则与 2026-11-14 弃用时间表，`0.2.0` 已集中移除此前全部 17 项运行时零消费或未接线的 `@Deprecated` 公开声明，并通过 `apiDump` 同步刷新受影响的模块 ABI 基线；当前全仓公开面不再遗留 `@Deprecated` 兼容空壳。
+按 `0.x.0` minor 版本规则与 2026-11-14 弃用时间表，`0.2.0` 已集中移除此前全部 17 项运行时零消费或未接线的 `@Deprecated` 公开声明，并通过 `apiDump` 同步刷新受影响的模块 ABI 基线；`0.2.0` 发布时全仓公开面不再遗留 `@Deprecated` 兼容空壳（2026-12-04 起新弃用见文末）。
 
 **已移除的未接线类/类型（4 项）**：`apm-memory` 的 `ReferenceChainAnalyzer`、`ReferenceChainResult`、`RefNode`、`GcRootType`。生产 Hprof 引用链分析请使用 LeakCanary/Shark 或专用离线 Hprof 解析库。
 
@@ -105,3 +105,26 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 | apm-thread-monitor | `enableThreadLeakDetect` | `ThreadMonitorModule.registerThreadPool` |
 | apm-thread-monitor | `threadLeakThresholdMs` | 通用线程泄漏检测不受支持，直接移除该命名参数 |
 | apm-model | `ApmWireProtocol.ENVELOPE_SCHEMA_VERSION` | 显式选择 `ENVELOPE_SCHEMA_VERSION_V2` / `ENVELOPE_SCHEMA_VERSION_V3` |
+
+## 2026-12-04 新增弃用与增量 ABI
+
+本轮不删除任何公开声明，ABI 变化全部为新增；`apiDump` 后人工复核的 `*/api/*.api` 差异仅 4 处新增方法。
+
+**新增弃用（计划 0.3.0 移除，至少保留一个 minor 周期）**：
+
+| 模块 | 已弃用声明 | 迁移目标 |
+|---|---|---|
+| apm-core | `ProcessModuleFilter.filterModulesForProcess` | 逐模块调用 `shouldRunInCurrentProcess(moduleName, processName, strategy, customMapping)` |
+| apm-core | `StackFingerprinter.check` / `checkAt` / `StackFingerprinter.DedupResult` | 直接调用 `fingerprintOf` 并由调用方持有窗口去重状态 |
+| apm-io | `NativeIoHook.IoSession` | 不再公开会话类型；wrapper 路径不依赖该类型，Native 会话由 fd table 内部管理 |
+
+**新增 ABI（additive，二进制兼容）**：
+
+| 模块 | 新增声明 | 用途 |
+|---|---|---|
+| apm-uploader | `ApmUploader.isUploadWorkerStopped(): Boolean?`（接口默认 null） | 撤回结果 `uploadWorkerStopped` 的统一取证入口。刻意不复用 `HttpApmUploader.isShutdownComplete(): Boolean` 名称：可空返回类型会覆盖已发布的 `()Z` 签名造成二进制不兼容，该既有方法保持原样 |
+| apm-core | `ApmExecutors.newHandlerThread(String, Int)` | SDK 内 `HandlerThread` 统一经该工厂创建；参数为 Android OS 优先级，与 Java 优先级常量不可互换 |
+| apm-core | `SdkHealthReport.outboxQueueSize`（只读 getter） | `sdk_health` 的独立 outbox 深度字段；与 dispatcher `queueSize` 分离，未知时省略 |
+| apm-slow-method | `ApmSlowMethodTracer.configureSevereThreshold(Long)` | 让 ASM 插桩路径使用模块配置的 severe 阈值；`init` 的既有 JVM 签名不变 |
+
+`ProcessSessionId` 的内部实现改为每进程固定序列号，字段均为 private，不属于 ABI。

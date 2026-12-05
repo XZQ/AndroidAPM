@@ -131,11 +131,12 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
                         )
                     )
                 }
-                start()
             }
         }
         // 在后台单线程执行器上周期采样，杜绝主线程 /proc I/O；间隔与检测窗口共用同一钳制值
         checkScheduler = ApmExecutors.newSingleThreadScheduledExecutor(CHECK_THREAD_NAME).apply {
+            // 首次基线读取同样放在后台：start() 会同步读 /proc/self/stat，不能落在 init 线程上。
+            execute { cpuJiffiesSampler?.start() }
             scheduleWithFixedDelay(
                 ::runPeriodicCheck, effectiveCheckIntervalMs, effectiveCheckIntervalMs, TimeUnit.MILLISECONDS
             )
@@ -167,8 +168,9 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         lastBatteryTime = 0L
         try {
             apmContext?.application?.unregisterReceiver(batteryReceiver)
-        } catch (_: Exception) {
-            // 忽略未注册异常
+        } catch (error: Exception) {
+            // 未注册即注销会抛 IllegalArgumentException；降级但必须可观测，不能静默吞掉。
+            Apm.recordInternalError(ERROR_TAG_RECEIVER_UNREGISTER, error)
         }
     }
 
@@ -426,7 +428,10 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         private const val FIELD_CPU_PERCENT = "cpuPercent"
         /** Field: sustained duration in seconds. */
         private const val FIELD_DURATION_SECONDS = "durationSec"
-        /** 自监控 tag：主线程周期检测任务的可恢复异常。 */
+        /** 自监控 tag：后台周期检测任务的可恢复异常。 */
         private const val ERROR_TAG_CHECK_LOOP = "battery_check_loop"
+
+        /** 自监控 tag：注销电量广播失败。 */
+        private const val ERROR_TAG_RECEIVER_UNREGISTER = "battery_receiver_unregister"
     }
 }

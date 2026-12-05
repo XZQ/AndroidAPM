@@ -36,7 +36,7 @@ data class SdkHealthReport(
     val emitCount: Long,
     /** 采集周期内被丢弃的事件数。 */
     val dropCount: Long,
-    /** 当前上传队列大小。 */
+    /** 当前分发器积压事件数（不含 durable outbox 深度）。 */
     val queueSize: Int,
     /** Current dispatcher retained-byte reservation. */
     val queueBytes: Long = 0L,
@@ -62,6 +62,15 @@ data class SdkHealthReport(
     val dispatcherStageLatencies: Map<String, DispatcherStageLatencyReport> = emptyMap()
 ) {
     /**
+     * Durable outbox 深度快照；null 表示本运行时没有持久 outbox（未知），不是 0。
+     *
+     * 放在类体内以保持既有 data-class constructor/copy/componentN JVM 签名不变；
+     * 旧 copy 产生的结果将该证据重置为 null。
+     */
+    var outboxQueueSize: Int? = null
+        internal set
+
+    /**
      * 计算周期丢弃率：dropCount / emitCount，emitCount 为 0 时返回 0。
      *
      * 注意：该比值可能大于 1.0。dropCount 统计本周期全部损失，包括没有对应本期 emit 的
@@ -73,7 +82,7 @@ data class SdkHealthReport(
 
     /**
      * 将健康报告转换为 APM 事件。
-     * 以 METRIC 类型上报，包含所有自监控指标字段。
+     * 与运行时 `core/sdk_health` 路径使用同一身份和数值字段，避免同一份报告出现两种表示。
      *
      * @return 可直接通过 [com.apm.core.Apm.emit] 发送的 APM 事件
      */
@@ -85,19 +94,19 @@ data class SdkHealthReport(
             severity = ApmSeverity.INFO,
             priority = ApmPriority.HIGH,
             timestamp = reportTimestamp,
-            fields = healthFields(String.format(Locale.ROOT, "%.4f", dropRate))
+            fields = toCoreHealthFields()
         )
     }
 
     /** Returns the complete field map used by the runtime `core/sdk_health` event. */
-    internal fun toCoreHealthFields(): Map<String, Any> = healthFields(dropRate)
+    internal fun toCoreHealthFields(): Map<String, Any> = healthFields()
 
     /** Builds fixed aggregate fields plus deterministic flattened reason and priority counters. */
-    private fun healthFields(dropRateValue: Any): Map<String, Any> {
+    private fun healthFields(): Map<String, Any> {
         val fields = linkedMapOf<String, Any>(
             FIELD_EMIT_COUNT to emitCount,
             FIELD_DROP_COUNT to dropCount,
-            FIELD_DROP_RATE to dropRateValue,
+            FIELD_DROP_RATE to dropRate,
             FIELD_QUEUE_SIZE to queueSize,
             FIELD_QUEUE_BYTES to queueBytes,
             FIELD_AVG_UPLOAD_LATENCY_MS to avgUploadLatencyMs,
@@ -107,6 +116,8 @@ data class SdkHealthReport(
             FIELD_DIAGNOSTIC_DROPPED_COUNT to diagnosticDroppedCount,
             FIELD_DIAGNOSTIC_WRITE_FAILURE_COUNT to diagnosticWriteFailureCount
         )
+        // 无持久 outbox 时不输出该维度，避免把"未知"伪造成 0。
+        outboxQueueSize?.let { fields[FIELD_OUTBOX_QUEUE_SIZE] = it }
         for (reason in SdkDropReason.values()) {
             fields["$FIELD_DROP_REASON_PREFIX${reason.name.lowercase(Locale.ROOT)}"] =
                 dropCountsByReason[reason.name] ?: 0L
@@ -135,6 +146,9 @@ data class SdkHealthReport(
         append(' ').append(FIELD_DROP_RATE).append('=').append(String.format(Locale.ROOT, "%.4f", dropRate))
         append(' ').append(FIELD_QUEUE_SIZE).append('=').append(queueSize)
         append(' ').append(FIELD_QUEUE_BYTES).append('=').append(queueBytes)
+        outboxQueueSize?.let {
+            append(' ').append(FIELD_OUTBOX_QUEUE_SIZE).append('=').append(it)
+        }
         append(' ').append(FIELD_AVG_UPLOAD_LATENCY_MS).append('=').append(avgUploadLatencyMs)
         append(' ').append(FIELD_MAX_UPLOAD_LATENCY_MS).append('=').append(maxUploadLatencyMs)
         append(' ').append(FIELD_INTERNAL_ERROR_COUNT).append('=').append(internalErrorCount)
@@ -164,10 +178,10 @@ data class SdkHealthReport(
     }
 
     companion object {
-        /** 模块名。 */
-        private const val MODULE_NAME = "sdk_self_monitor"
-        /** 健康报告事件名。 */
-        private const val EVENT_SDK_HEALTH = "sdk_health_report"
+        /** 模块名；与运行时 `core/sdk_health` 事件身份一致。 */
+        private const val MODULE_NAME = "core"
+        /** 健康报告事件名；与运行时路径一致。 */
+        private const val EVENT_SDK_HEALTH = "sdk_health"
         /** 字段：发射事件数。 */
         private const val FIELD_EMIT_COUNT = "emitCount"
         /** 字段：丢弃事件数。 */
@@ -176,6 +190,8 @@ data class SdkHealthReport(
         private const val FIELD_QUEUE_SIZE = "queueSize"
         /** Field: dispatcher retained-byte reservation. */
         private const val FIELD_QUEUE_BYTES = "queueBytes"
+        /** Field: durable outbox depth, emitted only when a persistent outbox exists. */
+        private const val FIELD_OUTBOX_QUEUE_SIZE = "outboxQueueSize"
         /** 字段：丢弃率。 */
         private const val FIELD_DROP_RATE = "dropRate"
         /** 字段：平均上传延迟。 */

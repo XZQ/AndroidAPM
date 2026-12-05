@@ -108,23 +108,23 @@ data class NumericStats(
  */
 fun AggregatedEvent.toApmEvent(): ApmEvent {
     val fields = mutableMapOf<String, Any?>(
-        "window_start_ms" to windowStartMs,
-        "window_end_ms" to windowEndMs,
-        "count" to count
+        AggregationFieldNames.WINDOW_START_MS to windowStartMs,
+        AggregationFieldNames.WINDOW_END_MS to windowEndMs,
+        AggregationFieldNames.COUNT to count
     )
     // 展开每个字段的统计指标
     for ((fieldName, stats) in fieldStats) {
-        fields["${fieldName}_p50"] = stats.p50
-        fields["${fieldName}_p90"] = stats.p90
-        fields["${fieldName}_p99"] = stats.p99
-        fields["${fieldName}_min"] = stats.min
-        fields["${fieldName}_max"] = stats.max
-        fields["${fieldName}_sum"] = stats.sum
-        fields["${fieldName}_sample_count"] = stats.sampleCount
+        fields[fieldName + AggregationFieldNames.P50_SUFFIX] = stats.p50
+        fields[fieldName + AggregationFieldNames.P90_SUFFIX] = stats.p90
+        fields[fieldName + AggregationFieldNames.P99_SUFFIX] = stats.p99
+        fields[fieldName + AggregationFieldNames.MIN_SUFFIX] = stats.min
+        fields[fieldName + AggregationFieldNames.MAX_SUFFIX] = stats.max
+        fields[fieldName + AggregationFieldNames.SUM_SUFFIX] = stats.sum
+        fields[fieldName + AggregationFieldNames.SAMPLE_COUNT_SUFFIX] = stats.sampleCount
     }
     return ApmEvent(
         module = module,
-        name = "${name}_aggregated",
+        name = name + AggregationFieldNames.AGGREGATED_NAME_SUFFIX,
         kind = ApmEventKind.METRIC,
         severity = ApmSeverity.INFO,
         timestamp = windowEndMs,

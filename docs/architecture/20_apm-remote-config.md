@@ -1,17 +1,17 @@
 # apm-remote-config 模块架构
 
-> 同步日期：2026-11-21
+> 同步日期：2026-12-04
 
 ## 1. 职责与依赖
 
 `apm-remote-config` 是 AndroidAPM 控制面客户端，不是通用配置中心：
 
-- 认证 HTTPS GET `/v1/config`
+- 认证 HTTPS GET `/v1/config`，`HttpURLConnection` 禁用自动重定向（3xx 按传输失败处理，避免签名配置被重定向到未验证主机）
 - app/environment/installation 身份与 ETag/304
 - 服务端 canonical JSON 的 Ed25519 签名验证
 - app-private last-known-good（LKG）缓存
 - revision rollback 与同 revision equivocation 防护
-- 基于服务端 Date + `elapsedRealtime` 的过期判断
+- 基于服务端 Date + `elapsedRealtime` 的过期判断；响应缺少 `Date` 头时以 0 作为锚点，不回退到本机墙上时钟
 - `ManagedDynamicConfigProvider` 生命周期和可信视图变更通知
 
 依赖方向：

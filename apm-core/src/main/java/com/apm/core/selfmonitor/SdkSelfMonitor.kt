@@ -196,8 +196,11 @@ class SdkSelfMonitor(
     /** 最大单次上传延迟（毫秒）。 */
     private val maxUploadLatencyMs = AtomicLong(0L)
 
-    /** 当前队列大小快照（由外部定期更新）。 */
+    /** 当前分发器积压快照（由分发器定期更新）。 */
     private val currentQueueSize = AtomicInteger(0)
+
+    /** 当前 durable outbox 深度快照；[OUTBOX_DEPTH_UNKNOWN] 表示本运行时没有持久 outbox。 */
+    private val currentOutboxQueueSize = AtomicInteger(OUTBOX_DEPTH_UNKNOWN)
 
     /** Current dispatcher retained-byte reservation snapshot. */
     private val currentQueueBytes = AtomicLong(0L)
@@ -323,6 +326,8 @@ class SdkSelfMonitor(
      * 记录一次 SDK 内部错误。
      * 监控模块捕获异常并降级处理时调用，使"静默吞异常"变得可观测。
      *
+     * 这里只累计周期总数；按 tag 的明细由独立诊断 journal 保留，不进入健康事件字段。
+     *
      * @param tag 错误来源标签（如 "ipc_write"、"fps_frame_metrics_register"）
      */
     fun recordInternalError(tag: String) {
@@ -330,16 +335,17 @@ class SdkSelfMonitor(
     }
 
     /**
-     * 更新队列大小快照。
-     * 由分发器定期调用，反映当前积压程度。
+     * 更新 durable outbox 深度快照。
+     * 由持久上传 worker 定期调用；与分发器积压 [updateQueuePressure] 是两个独立维度，
+     * 不再互相覆盖同一个 queueSize 字段。
      *
-     * @param size 当前队列中的事件数
+     * @param size 当前 outbox 中待交付的事件数
      */
     fun updateQueueSize(size: Int) {
-        currentQueueSize.set(size)
+        currentOutboxQueueSize.set(size.coerceAtLeast(0))
     }
 
-    /** Updates count and retained-byte pressure snapshots from the dispatcher. */
+    /** Updates dispatcher backlog count and retained-byte pressure snapshots. */
     fun updateQueuePressure(size: Int, bytes: Long) {
         currentQueueSize.set(size.coerceAtLeast(0))
         currentQueueBytes.set(bytes.coerceAtLeast(0L))
@@ -397,7 +403,13 @@ class SdkSelfMonitor(
             dropCountsByReason = reasonDrops,
             dropCountsByPriority = priorityDrops,
             dispatcherStageLatencies = dispatcherStageLatencies
-        )
+        ).apply {
+            // outbox 深度是独立维度；无持久 outbox 时保持 null（未知）而不是伪造 0。
+            val outboxDepth = currentOutboxQueueSize.get()
+            if (outboxDepth != OUTBOX_DEPTH_UNKNOWN) {
+                outboxQueueSize = outboxDepth
+            }
+        }
     }
 
     /**
@@ -433,5 +445,8 @@ class SdkSelfMonitor(
         private const val DEFAULT_REPORT_INTERVAL_MS = 60_000L
         /** Stable priority-map bucket used only when an upstream aggregate omitted priority. */
         const val UNATTRIBUTED_PRIORITY = "UNATTRIBUTED"
+
+        /** Sentinel meaning no durable outbox has reported depth in this runtime. */
+        private const val OUTBOX_DEPTH_UNKNOWN = -1
     }
 }

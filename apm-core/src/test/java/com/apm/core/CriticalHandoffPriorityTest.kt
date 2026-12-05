@@ -22,8 +22,35 @@ class CriticalHandoffPriorityTest {
     /** Every caller-selected priority is promoted so the dedicated path cannot be weakened. */
     @Test
     fun `critical handoff always uses critical priority`() {
-        for (priority in ApmPriority.values()) {
-            assertEquals(ApmPriority.CRITICAL, criticalHandoffPriority(priority))
+        val stored = ArrayList<ApmEvent>()
+        val store = object : EventStore {
+            override fun append(event: ApmEvent) {
+                stored += event
+            }
+
+            override fun readRecent(limit: Int): List<String> = emptyList()
+            override fun clear() = stored.clear()
+        }
+        val dispatcher = ApmDispatcher(
+            store = store,
+            uploader = object : ApmUploader {
+                override fun upload(event: ApmEvent): Boolean = true
+            },
+            logger = NoopLogger,
+            piiSanitizer = null
+        )
+        try {
+            for (priority in ApmPriority.values()) {
+                assertTrue(
+                    dispatcher.dispatchCriticalSync(
+                        ApmEvent(module = "crash", name = "java_crash", priority = priority)
+                    )
+                )
+            }
+            assertEquals(ApmPriority.values().size, stored.size)
+            assertTrue(stored.all { event -> event.priority == ApmPriority.CRITICAL })
+        } finally {
+            dispatcher.shutdown()
         }
     }
 

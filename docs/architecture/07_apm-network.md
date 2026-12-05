@@ -1,6 +1,6 @@
 # apm-network 模块
 
-> 同步日期：2026-09-07｜模块名：`network`
+> 同步日期：2026-12-04｜模块名：`network`
 
 ## 目的与接入
 
@@ -46,7 +46,7 @@ OkHttp 的中间 `connectFailed` 仅表示一次 route attempt 失败，最终 `
 - total duration
 - DNS/TCP/TLS/request headers/request body/response headers/response body
 - success/error/slow request
-- 固定窗口聚合：累计总数、成功数、失败数、平均耗时和最大耗时
+- 固定窗口聚合：进程生命周期内的累计总数、成功数、失败数、平均耗时和最大耗时。计数器不随窗口重置，聚合事件是快照而不是区间增量，消费方不能把相邻两次 `network_aggregate` 相加
 
 事件：`network_request`, `network_error`, `network_aggregate`, `network_phase`。
 

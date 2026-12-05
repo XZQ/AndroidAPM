@@ -135,20 +135,24 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
     }
 
     /** 停止监控。 */
-    @Synchronized
     override fun onStop() {
-        detectionSession?.close()
-        detectionSession = null
-        sigquitPoller = null
-        watchdogThread?.interrupt()
-        watchdogThread = null
-        // 仅在本实例曾成功注册 SIGQUIT 时递减 native 引用计数，避免误释放其他实例的处理器。
-        if (sigquitRegistered) {
+        val shouldUnregisterSigquit = synchronized(this) {
+            detectionSession?.close()
+            detectionSession = null
+            sigquitPoller = null
+            watchdogThread?.interrupt()
+            watchdogThread = null
+            sigquitAnalysisExecutor?.shutdownNow()
+            sigquitAnalysisExecutor = null
+            // 仅在本实例曾成功注册 SIGQUIT 时递减 native 引用计数，避免误释放其他实例的处理器。
+            val registered = sigquitRegistered
             sigquitRegistered = false
+            registered
+        }
+        // native 注销会 pthread_join 接收线程（最长一个轮询周期），不能持模块锁阻塞宿主调用线程。
+        if (shouldUnregisterSigquit) {
             unregisterSigquitHandler()
         }
-        sigquitAnalysisExecutor?.shutdownNow()
-        sigquitAnalysisExecutor = null
     }
 
     // ========================================================================
@@ -175,6 +179,8 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
             false
         } catch (e: Exception) {
             apmContext?.logger?.d("SIGQUIT registration failed: ${e.message}")
+            // 非预期失败（区别于库缺失的正常降级）必须进入自监控，否则 SIGQUIT 通道静默失效。
+            Apm.recordInternalError(ERROR_TAG_SIGQUIT_REGISTER, e)
             false
         }
     }
@@ -187,8 +193,9 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
             nativeUnregisterSigquitHandler()
         } catch (_: UnsatisfiedLinkError) {
             // JNI 不存在，无需注销
-        } catch (_: Exception) {
-            // 忽略注销失败
+        } catch (error: Exception) {
+            // 注销失败意味着 native 处理器可能滞留，必须可观测而不是静默忽略。
+            Apm.recordInternalError(ERROR_TAG_SIGQUIT_UNREGISTER, error)
         }
     }
 
@@ -202,8 +209,47 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
         sigquitAnalysisDispatcher.dispatch(
             running = session.isActive(),
             anrDetected = session.anrDetected,
-            analysis = { handleAnrDetection(session, DETECTION_SIGQUIT) }
+            analysis = {
+                // SIGQUIT 也可能来自 profiler 或 kill -3 的线程转储；先确认主线程确实无响应，
+                // 否则一次正常转储会被误报为 CRITICAL ANR。
+                if (confirmMainThreadUnresponsive(session)) {
+                    handleAnrDetection(session, DETECTION_SIGQUIT)
+                }
+            }
         )
+    }
+
+    /**
+     * 在独立分析线程上有界等待主线程消费一个确认 tick，以区分真实 ANR 与外部线程转储。
+     *
+     * @param session 当前检测会话
+     * @return true 表示主线程在期限内未响应（或 watchdog 已观测到阻塞），可以按 ANR 上报
+     */
+    private fun confirmMainThreadUnresponsive(session: AnrDetectionSession): Boolean {
+        if (!session.isActive()) {
+            return false
+        }
+        // watchdog 已记录到未消费的 tick 时直接采信，不再额外等待。
+        if (session.blockedSinceMs.get() > 0L) {
+            return true
+        }
+        session.sigquitConfirmTick.set(false)
+        if (!mainHandler.post { if (session.isActive()) session.sigquitConfirmTick.set(true) }) {
+            // 主 Looper 正在退出：无法证明阻塞，不误报。
+            return false
+        }
+        val deadline = ApmClock.monotonicTimeMillis() + SIGQUIT_CONFIRM_TIMEOUT_MS
+        while (ApmClock.monotonicTimeMillis() < deadline) {
+            if (!session.isActive() || session.sigquitConfirmTick.get()) {
+                return false
+            }
+            try {
+                Thread.sleep(SIGQUIT_CONFIRM_POLL_MS)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return !session.sigquitConfirmTick.get()
     }
 
     /**
@@ -566,6 +612,18 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
         // --- 检测来源 ---
         /** SIGQUIT 信号检测。 */
         private const val DETECTION_SIGQUIT = "sigquit"
+
+        /** SIGQUIT 后确认主线程无响应的有界等待上限；真实 ANR 的主线程不会消费确认 tick。 */
+        private const val SIGQUIT_CONFIRM_TIMEOUT_MS = 1_000L
+
+        /** 确认等待期间的轮询间隔，避免忙等占用分析线程。 */
+        private const val SIGQUIT_CONFIRM_POLL_MS = 20L
+
+        /** 自监控 tag：SIGQUIT 注册的非预期失败。 */
+        private const val ERROR_TAG_SIGQUIT_REGISTER = "anr_sigquit_register"
+
+        /** 自监控 tag：SIGQUIT 注销失败。 */
+        private const val ERROR_TAG_SIGQUIT_UNREGISTER = "anr_sigquit_unregister"
         /** Watchdog 检测。 */
         private const val DETECTION_WATCHDOG = "watchdog"
 

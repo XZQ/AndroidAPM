@@ -27,7 +27,6 @@
 | allocation rate | 1024 KiB/s |
 | low reclaim rate | 10% |
 | allocation/reclaim analysis | 开 |
-| legacy stack max | 4000 chars / deprecated；GC 计数采样没有调用栈 |
 
 ## 线程与降级
 

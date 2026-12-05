@@ -1,6 +1,6 @@
 # apm-launch 模块
 
-> 同步日期：2026-11-26｜模块名：`launch`
+> 同步日期：2026-12-04｜模块名：`launch`
 
 ## 目的与入口
 
@@ -47,6 +47,7 @@
 - `first_frame_rendered` 保留既有事件名，实际观测是注册后的下一次 VSync callback；该回调发生在绘制前，不证明屏幕已经呈现首帧。Handler 回退也只表示调度完成。精确首帧仍需系统 Perfetto/FrameTimeline 或宏基准。
 - 多 Activity/透明 Activity/特殊 task 模式需要真机场景验证。
 - 冷启动瓶颈分类由已有阶段数据推断。
+- 模块未启动时宿主标记的 ContentProvider 阶段进入 pending 队列，上限 256 条；超出上限的新标记直接丢弃，`onStop` 清空队列。队列只保存阶段标记，不保存宿主对象，因此启动前的标记不会随多次 start/stop 累积。
 
 ## 测试
 

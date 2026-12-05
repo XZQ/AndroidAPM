@@ -145,8 +145,11 @@ internal class PersistentUploadWorker(
             selfMonitor?.updateQueueSize(pendingCount)
 
             if (batch.isEmpty()) {
-                // 空闲周期顺带清理重试耗尽/超龄的行，防止 outbox 永久膨胀
-                pruneExpiredRows()
+                // 空闲周期顺带清理重试耗尽/超龄的行，防止 outbox 永久膨胀；
+                // outbox 已空时跳过，避免每个空闲周期都付出一次全表 GROUP BY 写事务。
+                if (pendingCount > 0) {
+                    pruneExpiredRows()
+                }
                 awaitWake(if (claimed.isEmpty()) IDLE_POLL_MS else MIN_RETRY_WAIT_MS)
                 continue
             }

@@ -1,6 +1,7 @@
 public final class com/apm/slowmethod/ApmSlowMethodTracer {
 	public static final field INSTANCE Lcom/apm/slowmethod/ApmSlowMethodTracer;
 	public final fun clearHotMethods ()V
+	public final fun configureSevereThreshold (J)V
 	public final fun disable ()V
 	public final fun getHotMethods ()Ljava/util/List;
 	public final fun init (JI)V

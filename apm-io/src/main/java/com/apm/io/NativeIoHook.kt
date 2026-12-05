@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong
 class NativeIoHook(private val config: IoConfig) {
 
     /** 活跃的 IO 会话：System.identityHashCode → IoSession。 */
+    @Suppress("DEPRECATION")
     private val activeSessions = ConcurrentHashMap<Int, IoSession>()
 
     /** 文件读取计数器：path → 读取次数。 */
@@ -302,6 +303,7 @@ class NativeIoHook(private val config: IoConfig) {
      * @param path logical file path
      * @return unique session identifier
      */
+    @Suppress("DEPRECATION")
     private fun registerSession(proxy: Any, path: String): Int {
         val sessionId = nextSessionId.incrementAndGet()
         proxySessionIds[proxy] = sessionId
@@ -311,6 +313,11 @@ class NativeIoHook(private val config: IoConfig) {
             activeSessions.keys.minOrNull()?.let { oldest ->
                 activeSessions.remove(oldest)
                 openFdPaths.remove(oldest)
+                // 淘汰会话必须同步清理泄漏跟踪，否则其 PhantomReference 仍指向已失效的 sessionId。
+                sessionRefs.remove(oldest)?.let { reference ->
+                    closeableRefs.remove(reference)
+                    reference.clear()
+                }
             }
         }
         activeSessions[sessionId] = IoSession(
@@ -427,7 +434,9 @@ class NativeIoHook(private val config: IoConfig) {
      */
     fun onClose(source: Any, totalBytes: Long) {
         val sessionId = proxySessionIds.remove(source) ?: return
-        activeSessions.remove(sessionId) ?: return
+        // 会话可能已被容量淘汰；仍须清理泄漏跟踪并记录 FD 关闭，
+        // 否则一个正常关闭的流会在 PhantomReference 触发时被误报为 closeable 泄漏。
+        activeSessions.remove(sessionId)
         sessionRefs.remove(sessionId)?.let { reference ->
             closeableRefs.remove(reference)
             reference.clear()
@@ -513,7 +522,9 @@ class NativeIoHook(private val config: IoConfig) {
             } else {
                 0
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // /proc/self/fd 不可读时降级为 0，但必须可观测，否则 FD 泄漏检测静默失效。
+            Apm.recordInternalError(ERROR_TAG_FD_COUNT, error)
             0
         }
     }
@@ -911,6 +922,9 @@ class NativeIoHook(private val config: IoConfig) {
     }
 
     /** IO 会话数据。 */
+    @Deprecated(
+        message = "公开面但无公开访问入口，且 openTime/threadName/isMainThread 从未被读取；计划于 0.3.0 收敛为内部类型。"
+    )
     data class IoSession(
         /** 文件路径。 */
         val path: String,
@@ -966,6 +980,9 @@ class NativeIoHook(private val config: IoConfig) {
     companion object {
         /** 自监控 tag：FD 泄漏检测轮询失败。 */
         private const val ERROR_TAG_FD_LEAK_LOOP = "io_fd_leak_loop"
+
+        /** 自监控 tag：统计 /proc/self/fd 数量失败。 */
+        private const val ERROR_TAG_FD_COUNT = "io_fd_count"
 
         /** 自监控 tag：Closeable 泄漏检测轮询失败。 */
         private const val ERROR_TAG_CLOSEABLE_LEAK_LOOP = "io_closeable_leak_loop"

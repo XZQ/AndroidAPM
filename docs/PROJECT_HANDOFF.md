@@ -1,20 +1,20 @@
 # AndroidAPM 项目交接快照
 
-> 同步日期：2026-11-26｜分支：`develop`｜当前 tip 请执行 `git log --oneline -n 10`
+> 同步日期：2026-11-30｜分支：`develop`｜当前 tip 请执行 `git log --oneline -n 10`
 
 ## 结论
 
 当前构建使用 JDK 21 和 AGP 9.5.2。近期变更与验收证据分别见 [变更历史](CHANGELOG.md)和[历史验证记录](HISTORICAL_VERIFICATION.md)。
 
-端上事件管线、单依赖 `apm-bundle` 分发、strict production profile/显式 consent/撤回清理、V2 batch-declared 兼容和 V3 occurrence-bound typed/resource/batch/size/exact-ACK 契约、Crash/ANR 同步 critical hand-off、按 drop reason/priority 的损失证据、稳定 eventId、durable codec V4 与 V1/V2/V3 读取、SQLite durable outbox、并发 upload lease、dispatcher/IPC/SQLite 跨层条数与字节预算、动态短期鉴权、签名远程配置/kill switch/采样/限流/endpoint、优先级感知背压与单模块高水位隔离、业务上下文同步契约/异步 LKG 缓存、带迟滞恢复的 AutoThrottle、默认 PII 保护、配置/payload/occurrence 快照、批量上传、显式监控接入、25 坐标发布候选/Gradle 插件 marker/依赖 checksum/制品 manifest/SPDX SBOM，以及固定 time/allocation 预算与 fail-closed verifier 已有测试和本地构建证明。生产 PostgreSQL/TLS/SigNoz、真实通知/符号化工具、外部 Maven staging/promotion、云端 runner 和真机长稳数值属于外部建设，统一由独立 `AndroidAPM-Server` 仓库的 `docs/云端待建设清单.md` 管理。
+端上事件管线、单依赖 `apm-bundle` 分发、strict production profile/显式 consent/撤回清理、V2 batch-declared 兼容和 V3 occurrence-bound typed/resource/batch/size/exact-ACK 契约、Crash/ANR 同步 critical hand-off、按 drop reason/priority 的损失证据、稳定 eventId、durable codec V4 与 V1/V2/V3 读取、SQLite durable outbox、并发 upload lease、dispatcher/IPC/SQLite 跨层条数与字节预算、动态短期鉴权、签名远程配置/kill switch/采样/限流/endpoint、优先级感知背压与单模块高水位隔离、业务上下文同步契约/异步 LKG 缓存、带迟滞恢复的 AutoThrottle、默认 PII 保护、config/payload/occurrence 快照、批量上传、显式监控接入、25 坐标发布候选/Gradle 插件 marker/依赖 checksum/制品 manifest/SPDX SBOM，以及固定 time/allocation 预算与 fail-closed verifier 已有测试和本地构建证明。生产 PostgreSQL/TLS/SigNoz、真实通知/符号化工具、外部 Maven staging/promotion、云端 runner 和真机长稳数值属于外部建设，统一由独立 `AndroidAPM-Server` 仓库的 `docs/云端待建设清单.md` 管理。
 
-生产可靠性以宿主安全优先：dispatcher 单事件 recoverable failure 不终止共享 worker，fatal VM error 不伪装成 drop/retry；共享入口同时受 2048 条和默认 8 MiB 估算字节预算约束，75% 高水位后单一 NORMAL/LOW 模块默认最多占总队列容量 50%，HIGH/CRITICAL 不受该隔离门禁影响，并可淘汰足够数量的旧低优事件满足双预算。dispatcher 仍是单 worker，该措施隔离入口容量而非增加并行吞吐。IPC 另有 4 MiB pending、256 KiB raw event、1 MiB file、16 MiB ready-directory 预算；outbox stale 删除计数不降到 0 以下，Retry-After 秒数先饱和换算且最终等待上限 60 秒，自定义同步 uploader 的阻塞终止由宿主负责；diagnostics 显式导出失败返回结果数据而不抛回支持流程。
+生产可靠性以宿主安全优先：dispatcher 单事件 recoverable failure 不终止共享 worker，fatal VM error 不伪装成 drop/retry；共享入口同时受 2048 条和默认 8 MiB 估算字节预算约束，75% 高水位后单一 NORMAL/LOW 模块默认最多占总队列容量 50%，HIGH/CRITICAL 不受该隔离门禁影响，并可淘汰足够数量的旧低优事件满足双预算；worker 的 `releaseQueueOccupancy` 无锁释放占用，producer 使用 `tryLock` 快路径与最高 250 us 微秒有界等待，既消除空队列 `DISPATCHER_ADMISSION_BUSY` 误丢包又不阻塞主流程。dispatcher 仍是单 worker，该措施隔离入口容量而非增加并行吞吐。IPC 另有 4 MiB pending、256 KiB raw event、1 MiB file、16 MiB ready-directory 预算；outbox stale 删除计数不降到 0 以下，Retry-After 秒数先饱和换算且最终等待上限 60 秒，自定义同步 uploader 的阻塞终止由宿主负责；diagnostics 显式导出失败返回结果数据而不抛回支持流程。
 
 2026-08-24 审查修复补齐两个所有权/并发边界：SQLite 除行数缓存外持久跟踪 `sqlite_sequence` 插入水位，因此另一 store 删除小行、插入大行且总行数不变时仍会重建 payload 字节真值；容量淘汰从事务内真值计算最终缓存，不从可能漂移的旧缓存扣减。公开 `PiiSanitizer.sanitize` 对 clean mutable map 也返回隔离快照，dispatcher 仅对入队时已冻结所有权的事件使用内部共享快路径；首个变化值不会被自定义规则执行两次，超长字段名和动态 module/name 只计算、不进入长期缓存。
 
 2026-09-07 审查修复已覆盖上传取消/退出证据、不可被 signal 打断的退避、V3 不兼容行单独处置、不可变字段快照/未知对象拒绝、邮箱线性扫描、保留发生身份与维度的数值聚合、FrameMetrics idle 误报和 OkHttp route 重试最终状态。升级策略明确：无 occurrence 的历史行在内置 SQLite + strict V3 路径按 owner discard 并计数，不补当前身份、不降级协议；自定义旧 store 保留拒绝行自己的 retry/TTL 策略。详见 `docs/Android_APM_项目文档.md` 的本轮修复说明。
 
-本轮最终验证（2026-09-07，JDK 17.0.14）：`python tools/verify_ci.py` 完整通过；强制重跑 Android 101 suites / 700 tests、model 5 suites / 57 tests、独立 plugin 1 suite / 18 tests，全部 0 failures/errors/skipped。根与 plugin API check、24 份基线、4 组严格依赖元数据、5 项发布候选 verifier 测试、41 项 benchmark/device-lab host 测试通过；本地候选验证 25 坐标 / 22 AAR / 26 JAR / 25 POM，独立 Maven consumer 使用 `--refresh-dependencies` 完成 clean assembleDebug 和 ASM transformation。core/storage/uploader/network/fps lint 均无问题，sample debug、benchmark release 与 AndroidTest Kotlin 编译通过。`verify_collector_e2e.py` 对参考服务端实际工作树完成真实 V2/V3 Gzip HTTP、exact ACK、typed/occurrence 持久化、installation HMAC 和重放去重验证。候选来自尚未提交的工作树，manifest 的 sourceDirty=true；这不是外部 Maven 发布或真机/生产 PostgreSQL/TLS/SigNoz 验收。
+本轮最终验证（2026-11-30，JDK 21）：`python tools/verify_ci.py` 完整通过；强制重跑 Android 126 suites / 909 tests、model 5 suites / 65 tests、独立 plugin 1 suite / 23 tests（共 132 suites / 997 JUnit tests）及 56 项 Python 测试（11 release verifier + 45 benchmark/device-lab），全部 0 failures/errors/skipped。根与 plugin API check、24 份基线、四组严格依赖元数据（588/389/383/256）、本地候选 25 坐标（22 AAR / 26 JAR / 25 POM）以及独立 Maven consumer `--refresh-dependencies clean assembleDebug`（含 ASM 插桩）与 40 份文档检查全绿。真机验证记录（Xiaomi `22041216UC` Android 14 `modern-api34-36`）：clean `67ee0f9` 完成 Schema-v3 `smoke-api34` 与 63.4s `ScenarioDriverTest` 15 模块实操采集；本轮修复后完成示例 Debug/AndroidTest APK、Native `apm-io` CMake 重编译与冷启 Logcat 校验（`io_native_install` 内部错误与空队列 `Dispatcher admission busy` 丢包均已消除），真机微基准与锁屏后 UI 用例因 HyperOS OEM 权限/锁屏门禁保留外部待办。这不是外部 Maven 发布或 24h/72h/生产 PostgreSQL/TLS/SigNoz 验收。
 
 ## 事实源
 

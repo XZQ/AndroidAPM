@@ -19,9 +19,7 @@ internal class HttpRemoteConfigTransport(
     /** Immutable endpoint and installation identity. */
     private val config: RemoteConfigClientConfig,
     /** Per-request short-lived credential provider shared with the event uploader. */
-    private val headerProvider: HttpHeaderProvider,
-    /** Clock used when the server omits its Date header. */
-    private val clock: RemoteConfigClock
+    private val headerProvider: HttpHeaderProvider
 ) : RemoteConfigTransport {
 
     /** Executes one request and closes every response/error stream before disconnecting. */
@@ -34,6 +32,8 @@ internal class HttpRemoteConfigTransport(
                 connectTimeout = config.connectTimeoutMs
                 readTimeout = config.readTimeoutMs
                 useCaches = false
+                // 认证头只允许发往配置的确切 HTTPS 端点；跟随重定向会把凭据带到其他主机。
+                instanceFollowRedirects = false
                 doInput = true
                 setRequestProperty(HEADER_ACCEPT, CONTENT_TYPE_JSON)
                 setRequestProperty(HEADER_APP_ID, config.appId)
@@ -59,7 +59,9 @@ internal class HttpRemoteConfigTransport(
                 statusCode = status,
                 etag = connection.getHeaderField(HEADER_ETAG),
                 body = body,
-                serverTimeMs = connection.getHeaderFieldDate(HEADER_DATE, clock.wallTimeMs())
+                // 缺失 Date 头时返回 0（未锚定），由消费方按无服务端时间处理；
+                // 不能回退到设备墙钟，否则错误的本地时间会成为过期判定锚点。
+                serverTimeMs = connection.getHeaderFieldDate(HEADER_DATE, 0L)
             )
         } finally {
             connection?.disconnect()

@@ -8,7 +8,10 @@ import com.apm.model.toLineProtocol
  * Logcat 上传实现。将事件输出到 Android Logcat。
  * 用于开发调试阶段，无需服务端对接。
  */
-class LogcatApmUploader(private val endpoint: String = "") : ApmUploader {
+class LogcatApmUploader(
+    /** 日志中标注的目标端点；为空时使用 [FALLBACK_TARGET]。 */
+    private val endpoint: String = ""
+) : ApmUploader {
 
     /**
      * 将事件格式化后输出到 Logcat。

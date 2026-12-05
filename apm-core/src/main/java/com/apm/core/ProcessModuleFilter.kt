@@ -42,13 +42,43 @@ object ProcessModuleFilter {
         processName: String,
         strategy: ProcessStrategy,
         customMapping: Map<String, List<String>> = emptyMap()
+    ): Boolean = resolve(moduleName, processName, strategy, customMapping, packageName = null)
+
+    /**
+     * 运行时入口：以包名精确判定主进程。
+     *
+     * 无冒号的自定义 `android:process`（如 "com.example.custom"）不是主进程，
+     * 仅靠"不含冒号"的启发式会把它误判为主进程；SDK 内部一律使用本入口。
+     *
+     * @param moduleName 模块标识名
+     * @param processName 当前进程名
+     * @param packageName 宿主包名，主进程的唯一判据
+     * @param strategy 进程策略
+     * @param customMapping 自定义进程模块映射，仅 CUSTOM 模式使用
+     * @return true 表示模块应该在该进程运行
+     */
+    internal fun shouldRunInCurrentProcess(
+        moduleName: String,
+        processName: String,
+        packageName: String,
+        strategy: ProcessStrategy,
+        customMapping: Map<String, List<String>> = emptyMap()
+    ): Boolean = resolve(moduleName, processName, strategy, customMapping, packageName)
+
+    /** Shared decision logic; [packageName] 为 null 时退回不含冒号的公开启发式。 */
+    private fun resolve(
+        moduleName: String,
+        processName: String,
+        strategy: ProcessStrategy,
+        customMapping: Map<String, List<String>>,
+        packageName: String?
     ): Boolean {
         return when (strategy) {
             // 所有进程都运行所有模块
             ProcessStrategy.ALL_PROCESSES -> true
 
-            // 仅主进程运行；主进程名不含冒号（子进程格式为 "包名:xxx"）
-            ProcessStrategy.MAIN_PROCESS_ONLY -> isMainProcess(processName)
+            // 仅主进程运行
+            ProcessStrategy.MAIN_PROCESS_ONLY -> isMainProcess(processName, packageName)
 
             // 自定义映射：查找进程对应的模块列表
             ProcessStrategy.CUSTOM -> {
@@ -56,7 +86,7 @@ object ProcessModuleFilter {
                 // 进程不在映射表中时默认不运行任何模块
                 if (allowedModules == null) {
                     // 回退：如果进程名对应主进程，仍然允许所有模块
-                    isMainProcess(processName)
+                    isMainProcess(processName, packageName)
                 } else {
                     // 模块名在允许列表中
                     moduleName in allowedModules
@@ -68,13 +98,17 @@ object ProcessModuleFilter {
     /**
      * 判断进程名是否为主进程。
      *
-     * 主进程名等于包名（不含冒号分隔符）。
-     * 子进程名格式为 "包名:进程后缀"，例如 "com.example:push"。
+     * 提供包名时精确比较（与 `Context.isMainProcessCompat()` 同一口径）；
+     * 仅有进程名时退回"不含冒号"的启发式，无法识别无冒号的自定义 android:process。
      *
      * @param processName 进程名
+     * @param packageName 宿主包名；null 表示调用方未提供
      * @return true 表示主进程
      */
-    private fun isMainProcess(processName: String): Boolean {
+    private fun isMainProcess(processName: String, packageName: String?): Boolean {
+        if (packageName != null) {
+            return processName == packageName
+        }
         // 子进程名包含冒号分隔符（如 ":remote"），主进程不包含
         return !processName.contains(PROCESS_SEPARATOR)
     }
@@ -88,6 +122,10 @@ object ProcessModuleFilter {
      * @param customMapping 自定义进程模块映射
      * @return 当前进程允许运行的模块名列表
      */
+    @Deprecated(
+        message = "运行时按模块调用 shouldRunInCurrentProcess，本批量过滤入口没有生产调用方；计划于 0.3.0 移除。",
+        replaceWith = ReplaceWith("shouldRunInCurrentProcess(processName, moduleName, strategy, customMapping)")
+    )
     fun filterModulesForProcess(
         processName: String,
         allModules: List<String>,
@@ -100,7 +138,7 @@ object ProcessModuleFilter {
 
             // 仅主进程运行所有模块
             ProcessStrategy.MAIN_PROCESS_ONLY -> {
-                if (isMainProcess(processName)) allModules else emptyList()
+                if (isMainProcess(processName, packageName = null)) allModules else emptyList()
             }
 
             // 自定义映射：返回允许列表与已注册模块的交集
@@ -108,7 +146,7 @@ object ProcessModuleFilter {
                 val allowed = customMapping[processName]
                 if (allowed == null) {
                     // 未配置的进程默认不运行模块，除非是主进程
-                    if (isMainProcess(processName)) allModules else emptyList()
+                    if (isMainProcess(processName, packageName = null)) allModules else emptyList()
                 } else {
                     // 只保留同时在允许列表和已注册列表中的模块
                     allModules.filter { it in allowed }

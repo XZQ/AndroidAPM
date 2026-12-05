@@ -224,7 +224,7 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
      */
     private fun getRuntimeStat(statName: String): String? {
         return try {
-            // ART 未提供该统计项时返回 null，由调用方降级为 0
+            // ART 未提供该统计项时返回 null，由调用方记为 COUNTER_UNAVAILABLE 并使该维度在当前窗口失效
             android.os.Debug.getRuntimeStat(statName)
         } catch (e: Exception) {
             // 个别 ROM 实现异常时降级，并记入自监控

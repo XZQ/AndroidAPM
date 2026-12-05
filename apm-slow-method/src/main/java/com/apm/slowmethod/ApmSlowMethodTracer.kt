@@ -30,8 +30,8 @@ object ApmSlowMethodTracer {
     private const val DEFAULT_THRESHOLD_MS = 300L
     /** 默认热点方法最大数。 */
     private const val DEFAULT_MAX_HOT_METHODS = 100
-    /** 严重告警阈值：800ms。 */
-    private const val SEVERE_THRESHOLD_MS = 800L
+    /** 严重告警阈值默认值：800ms；运行期由 [configureSevereThreshold] 与模块配置同步。 */
+    private const val DEFAULT_SEVERE_THRESHOLD_MS = 800L
     /** 纳秒转毫秒。 */
     private const val NANOS_PER_MILLIS = 1_000_000L
     /** ASM 插桩检测到的慢方法事件。 */
@@ -46,16 +46,24 @@ object ApmSlowMethodTracer {
     private const val FIELD_DETECTION_TYPE = "detectionType"
     /** 检测类型值：ASM 插桩。 */
     private const val DETECTION_ASM = "asm"
+    /** 每线程进入帧栈的初始深度。 */
+    private const val INITIAL_FRAME_CAPACITY = 32
+    /** 进入帧栈扩容倍数。 */
+    private const val FRAME_GROWTH_FACTOR = 2
 
     /** 方法耗时阈值（毫秒），与 SlowMethodConfig 同步。 */
     private var thresholdMs: Long = DEFAULT_THRESHOLD_MS
+
+    /** 严重告警阈值（毫秒），与 SlowMethodConfig.severeThresholdMs 同步。 */
+    @Volatile
+    private var severeThresholdMs: Long = DEFAULT_SEVERE_THRESHOLD_MS
 
     /** 是否已启用。 */
     @Volatile
     private var enabled: Boolean = false
 
-    /** 每个线程的方法进入时间戳栈。 */
-    private val enterTimes = ThreadLocal<java.util.Stack<Pair<String, Long>>>()
+    /** 每个线程的方法进入帧栈；并行数组实现避免每次方法入口分配 Pair 与装箱 Long。 */
+    private val enterTimes = ThreadLocal<EnterFrames>()
 
     /** 热点方法统计：methodSignature → HotMethodInfo。 */
     private val hotMethods = ConcurrentHashMap<String, HotMethodInfo>()
@@ -82,6 +90,17 @@ object ApmSlowMethodTracer {
     }
 
     /**
+     * 同步严重告警阈值，使 ASM 插桩路径与 Looper 路径使用同一份模块配置。
+     *
+     * 独立入口保持既有 [init] 的 JVM 签名不变（additive ABI）。
+     *
+     * @param severeThresholdMs 严重告警阈值（毫秒）
+     */
+    fun configureSevereThreshold(severeThresholdMs: Long) {
+        this.severeThresholdMs = severeThresholdMs
+    }
+
+    /**
      * ASM 插桩注入：方法入口调用。
      * 记录当前方法的进入时间戳。
      *
@@ -92,8 +111,7 @@ object ApmSlowMethodTracer {
         if (!enabled) {
             return
         }
-        val stack = getOrCreateStack()
-        stack.push(Pair(methodSignature, ApmClock.monotonicTimeNanos()))
+        getOrCreateFrames().push(methodSignature, ApmClock.monotonicTimeNanos())
     }
 
     /**
@@ -107,30 +125,32 @@ object ApmSlowMethodTracer {
         if (!enabled) {
             return
         }
-        val stack = getOrCreateStack()
+        val frames = getOrCreateFrames()
 
         // Unwind stale frames until the matching method is found.
-        if (stack.isEmpty()) {
+        if (frames.size == 0) {
             return
         }
-        var top: Pair<String, Long>? = null
-        while (stack.isNotEmpty()) {
-            val candidate = stack.pop()
-            if (candidate.first == methodSignature) {
-                top = candidate
+        var matched = false
+        while (true) {
+            val candidate = frames.popSignature() ?: break
+            if (candidate == methodSignature) {
+                matched = true
                 break
             }
         }
-        if (top == null) {
+        if (!matched) {
             enterTimes.remove()
             return
         }
-        if (stack.isEmpty()) {
+        // 弹出后 size 已减一，该下标即刚弹出帧的进入时刻。
+        val enterNanos = frames.lastPoppedEnterNanos()
+        if (frames.size == 0) {
             enterTimes.remove()
         }
 
         // 计算方法耗时
-        val durationNs = (ApmClock.monotonicTimeNanos() - top.second).coerceAtLeast(0L)
+        val durationNs = (ApmClock.monotonicTimeNanos() - enterNanos).coerceAtLeast(0L)
         val durationMs = durationNs / NANOS_PER_MILLIS
 
         // 更新热点方法统计
@@ -156,7 +176,7 @@ object ApmSlowMethodTracer {
 
     /** 上报慢方法事件。 */
     private fun reportSlowMethod(methodSignature: String, durationMs: Long) {
-        val severity = if (durationMs >= SEVERE_THRESHOLD_MS) {
+        val severity = if (durationMs >= severeThresholdMs) {
             ApmSeverity.ERROR
         } else {
             ApmSeverity.WARN
@@ -189,14 +209,69 @@ object ApmSlowMethodTracer {
         info.totalDurationMs.addAndGet(durationMs)
     }
 
-    /** 获取或创建当前线程的栈。 */
-    private fun getOrCreateStack(): java.util.Stack<Pair<String, Long>> {
-        var stack = enterTimes.get()
-        if (stack == null) {
-            stack = java.util.Stack()
-            enterTimes.set(stack)
+    /** 获取或创建当前线程的进入帧栈。 */
+    private fun getOrCreateFrames(): EnterFrames {
+        var frames = enterTimes.get()
+        if (frames == null) {
+            frames = EnterFrames()
+            enterTimes.set(frames)
         }
-        return stack
+        return frames
+    }
+
+    /**
+     * 单线程方法进入帧栈。
+     *
+     * 签名与进入时刻使用并行数组保存：每次方法入口不分配 Pair、不装箱 Long，
+     * 且不使用带同步开销的 java.util.Stack，因为帧栈始终只被所属线程访问。
+     */
+    private class EnterFrames {
+        /** 方法签名栈；已弹出的槽位置空以避免持有过期签名引用。 */
+        private var signatures: Array<String?> = arrayOfNulls(INITIAL_FRAME_CAPACITY)
+        /** 与 [signatures] 下标一一对应的单调进入时刻（纳秒）。 */
+        private var enterNanos: LongArray = LongArray(INITIAL_FRAME_CAPACITY)
+        /** 当前帧数。 */
+        var size: Int = 0
+            private set
+
+        /**
+         * 压入一帧。
+         *
+         * @param signature 方法签名
+         * @param nanos 单调进入时刻（纳秒）
+         */
+        fun push(signature: String, nanos: Long) {
+            if (size == signatures.size) {
+                // 深度超过初始容量时整体扩容，摊销后仍是零分配热路径。
+                signatures = signatures.copyOf(size * FRAME_GROWTH_FACTOR)
+                enterNanos = enterNanos.copyOf(size * FRAME_GROWTH_FACTOR)
+            }
+            signatures[size] = signature
+            enterNanos[size] = nanos
+            size++
+        }
+
+        /**
+         * 弹出栈顶签名；栈空时返回 null。
+         *
+         * @return 栈顶方法签名
+         */
+        fun popSignature(): String? {
+            if (size == 0) {
+                return null
+            }
+            size--
+            val signature = signatures[size]
+            signatures[size] = null
+            return signature
+        }
+
+        /**
+         * 读取最近一次 [popSignature] 弹出帧的进入时刻。
+         *
+         * @return 弹出帧的单调进入时刻（纳秒）
+         */
+        fun lastPoppedEnterNanos(): Long = enterNanos[size]
     }
 
     /**

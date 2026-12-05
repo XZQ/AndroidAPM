@@ -252,6 +252,13 @@ class ProcessEventCoordinator internal constructor(
         }
         try {
             if (!started || consentRevoked) {
+                // 与 tryLock 失败路径一致：真实丢失必须归因，不能静默返回。
+                val reason = if (consentRevoked) {
+                    SdkDropReason.CONSENT_REVOKED
+                } else {
+                    SdkDropReason.IPC_HANDOFF_FAILURE
+                }
+                onDrop?.invoke(eventSnapshot.priority, reason)
                 return
             }
             if (!reservePendingBytes(estimatedBytes)) {
@@ -692,7 +699,7 @@ class ProcessEventCoordinator internal constructor(
             "IPC event payload exceeds byte budget"
         }
         val event = ApmEventCodec.decode(payload)
-        val annotated = event.copy(extras = event.extras + ("ipc_source" to "remote_process"))
+        val annotated = event.copy(extras = event.extras + (EXTRA_IPC_SOURCE to EXTRA_IPC_SOURCE_REMOTE))
         return event.occurrence?.let(annotated::withOccurrenceContext) ?: annotated
     }
 
@@ -914,6 +921,10 @@ class ProcessEventCoordinator internal constructor(
         private val NON_ALPHA_REGEX = Regex("[^a-zA-Z0-9_.-]")
         /** 替换字符。 */
         private const val REPLACEMENT_UNDERSCORE = "_"
+        /** 标记事件经由跨进程转发到达的 extras 键。 */
+        private const val EXTRA_IPC_SOURCE = "ipc_source"
+        /** [EXTRA_IPC_SOURCE] 的固定取值，表示事件来自其他进程。 */
+        private const val EXTRA_IPC_SOURCE_REMOTE = "remote_process"
         /** 进程生命期内恒定的安全会话前缀，只清洗一次避免每次发布文件重复运行正则。 */
         private val SANITIZED_SESSION_ID: String by lazy {
             ProcessSessionId.get().replace(NON_ALPHA_REGEX, REPLACEMENT_UNDERSCORE)

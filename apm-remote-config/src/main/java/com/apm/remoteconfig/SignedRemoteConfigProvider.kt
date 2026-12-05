@@ -51,7 +51,7 @@ class SignedRemoteConfigProvider internal constructor(
     ) : this(
         store = SharedPreferencesRemoteConfigStore(context, config, publicKeysBase64),
         verifier = TinkEd25519SignatureVerifier(publicKeysBase64),
-        transport = HttpRemoteConfigTransport(config, headerProvider, AndroidRemoteConfigClock),
+        transport = HttpRemoteConfigTransport(config, headerProvider),
         clock = AndroidRemoteConfigClock,
         refreshIntervalMs = config.refreshIntervalMs,
         logger = logger

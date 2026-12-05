@@ -134,21 +134,29 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
      * 统计 View 总数和最大深度。
      */
     private fun traverseViewTree(view: View, depth: Int): ViewTraversalResult {
-        var viewCount = 1
-        var maxDepth = depth
+        // 整棵树只分配一个累加器，避免每个 View 都在主线程产生一个结果对象。
+        val accumulator = TraversalAccumulator()
+        accumulateViewTree(view, depth, accumulator)
+        return ViewTraversalResult(accumulator.viewCount, accumulator.maxDepth)
+    }
 
+    /**
+     * 递归累加 View 总数与最大深度。
+     *
+     * @param view 当前节点
+     * @param depth 当前深度
+     * @param accumulator 本次遍历共享的累加器
+     */
+    private fun accumulateViewTree(view: View, depth: Int, accumulator: TraversalAccumulator) {
+        accumulator.viewCount++
+        if (depth > accumulator.maxDepth) {
+            accumulator.maxDepth = depth
+        }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                val child = view.getChildAt(i)
-                val childResult = traverseViewTree(child, depth + 1)
-                viewCount += childResult.viewCount
-                if (childResult.maxDepth > maxDepth) {
-                    maxDepth = childResult.maxDepth
-                }
+                accumulateViewTree(view.getChildAt(i), depth + 1, accumulator)
             }
         }
-
-        return ViewTraversalResult(viewCount, maxDepth)
     }
 
     /** 上报 View 数量过多。 */
@@ -276,6 +284,14 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
 
     /** View 树遍历结果。 */
     private data class ViewTraversalResult(val viewCount: Int, val maxDepth: Int)
+
+    /** 一次 View 树遍历共享的可变累加器。 */
+    private class TraversalAccumulator {
+        /** 已遍历的 View 总数。 */
+        var viewCount = 0
+        /** 观察到的最大深度。 */
+        var maxDepth = 0
+    }
 
     companion object {
         /** 模块名。 */

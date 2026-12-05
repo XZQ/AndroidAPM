@@ -99,11 +99,7 @@ class HttpRemoteConfigTransportTest {
                 environment = TEST_ENVIRONMENT,
                 installationId = TEST_INSTALLATION_ID
             ),
-            headerProvider = HttpHeaderProvider { mapOf("Authorization" to "Bearer bad\u007ftoken") },
-            clock = object : RemoteConfigClock {
-                override fun wallTimeMs(): Long = TEST_WALL_TIME_MS
-                override fun elapsedRealtimeMs(): Long = 0L
-            }
+            headerProvider = HttpHeaderProvider { mapOf("Authorization" to "Bearer bad\u007ftoken") }
         )
         assertThrows(IllegalArgumentException::class.java) { badHeaderTransport.fetch(null) }
     }
@@ -122,10 +118,6 @@ class HttpRemoteConfigTransportTest {
             config = config,
             headerProvider = HttpHeaderProvider {
                 mapOf("Authorization" to "Bearer rotating-token")
-            },
-            clock = object : RemoteConfigClock {
-                override fun wallTimeMs(): Long = TEST_WALL_TIME_MS
-                override fun elapsedRealtimeMs(): Long = 0L
             }
         )
     }
@@ -174,7 +166,6 @@ class HttpRemoteConfigTransportTest {
         private const val MAX_RESPONSE_BYTES = 256 * 1_024
         private const val TEST_REFRESH_INTERVAL_MS = 10_000L
         private const val TEST_TIMEOUT_SECONDS = 5L
-        private const val TEST_WALL_TIME_MS = 1_700_000_000_000L
 
         /** CRLF sequence ending an HTTP header block. */
         private val HEADER_TERMINATOR = byteArrayOf(13, 10, 13, 10)

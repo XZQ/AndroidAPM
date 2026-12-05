@@ -517,6 +517,104 @@ class ApmDispatcherTest {
     }
 
     /**
+     * Concurrent producers waking an idle worker must never lose events silently: on an
+     * unsaturated queue the only permitted loss is the bounded admission wait, and every
+     * loss must be counted.
+     */
+    @Test
+    fun `concurrent producers never lose events without a counted reason`() {
+        val store = RecordingStore()
+        val selfMonitor = SdkSelfMonitor()
+        val dispatcher = ApmDispatcher(
+            store = store,
+            uploader = RecordingUploader(),
+            logger = RecordingLogger(),
+            selfMonitor = selfMonitor
+        )
+        val producerCount = CONCURRENT_PRODUCER_THREADS
+        val startGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(producerCount)
+
+        repeat(producerCount) { workerIndex ->
+            Thread {
+                startGate.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                repeat(EVENTS_PER_CONCURRENT_PRODUCER) { eventIndex ->
+                    dispatcher.dispatch(
+                        createEvent(
+                            name = "burst-$workerIndex-$eventIndex",
+                            priority = if (eventIndex % 2 == 0) ApmPriority.HIGH else ApmPriority.NORMAL,
+                            module = "memory"
+                        )
+                    )
+                }
+                doneGate.countDown()
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        startGate.countDown()
+        assertTrue(doneGate.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        dispatcher.shutdown()
+
+        val produced = producerCount * EVENTS_PER_CONCURRENT_PRODUCER
+        // A queue far below capacity must never shed load through capacity, eviction, or isolation.
+        val capacityDrops = SdkDropReason.values()
+            .filter { reason -> reason != SdkDropReason.DISPATCHER_ADMISSION_BUSY }
+            .sumOf(selfMonitor::getDropCount)
+        assertEquals(0L, capacityDrops)
+        // The bounded producer wait may shed load under scheduler contention, but never silently.
+        assertEquals(
+            produced.toLong(),
+            store.events.size + selfMonitor.getDropCount(SdkDropReason.DISPATCHER_ADMISSION_BUSY)
+        )
+    }
+
+    /**
+     * Sustained lock contention beyond the micro-wait budget still drops without stalling callers.
+     */
+    @Test
+    fun `sustained admission lock contention records busy drop without stalling`() {
+        val selfMonitor = SdkSelfMonitor()
+        val dispatcher = ApmDispatcher(
+            store = RecordingStore(),
+            uploader = RecordingUploader(),
+            logger = RecordingLogger(),
+            selfMonitor = selfMonitor
+        )
+        val lockField = ApmDispatcher::class.java.getDeclaredField("admissionLock").apply {
+            isAccessible = true
+        }
+        val admissionLock = lockField.get(dispatcher) as java.util.concurrent.locks.ReentrantLock
+        val lockHeld = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val holder = Thread {
+            admissionLock.lock()
+            try {
+                lockHeld.countDown()
+                releaseLock.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } finally {
+                admissionLock.unlock()
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        assertTrue(lockHeld.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        val startedAtNanos = System.nanoTime()
+        dispatcher.dispatch(createEvent("contended", priority = ApmPriority.HIGH))
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAtNanos)
+        releaseLock.countDown()
+        holder.join(TimeUnit.SECONDS.toMillis(AWAIT_TIMEOUT_SECONDS))
+        dispatcher.shutdown()
+
+        assertEquals(1L, selfMonitor.getDropCount(SdkDropReason.DISPATCHER_ADMISSION_BUSY))
+        assertTrue("Dispatcher busy drop took ${elapsedMs}ms", elapsedMs < MAX_BOUNDED_DROP_MS)
+    }
+
+    /**
      * 构造测试事件。
      *
      * @param name 事件名
@@ -749,5 +847,14 @@ class ApmDispatcherTest {
 
         /** 脱敏后手机号。 */
         private const val REDACTED_PHONE = "***"
+
+        /** Number of concurrent producer threads exercised in burst admission tests. */
+        private const val CONCURRENT_PRODUCER_THREADS = 4
+
+        /** Events emitted per concurrent thread, totaling well below default 2048 capacity. */
+        private const val EVENTS_PER_CONCURRENT_PRODUCER = 200
+
+        /** Upper bound confirming bounded-wait contention never stalls callers significantly. */
+        private const val MAX_BOUNDED_DROP_MS = 250L
     }
 }

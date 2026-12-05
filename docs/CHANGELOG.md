@@ -2,8 +2,26 @@
 
 > 精简索引：只保留每个时间点的结论与影响，逐项证据、命令输出和真机原始数据在链接文档中。README 只描述当前事实；实际状态以源码与 `python tools/verify_ci.py` 为准。
 
+## 2026-12-04
+
+- **全仓审查：正确性/一致性/低效/冗余修复（公开 ABI 仅 4 处新增，零破坏）**。逐模块核对后修复：
+  - **uploader/storage**：`HttpApmUploader` 传输异常时清空上次 `Retry-After` hint，避免复用已过期响应的延迟；`RetryingApmUploader` 把服务端 hint 一并钳制到 60 秒，shutdown 在没有在途传输时才中断 worker，忽略 interrupt 的同步 delegate 被放弃时输出带 `shutdownAbandoned` 计数的 warning，并在传输结束后清除残留 interrupt；`SQLiteEventStore` 所有 ID-IN 写语句按 500 个 ID 分片，不再随批量大小触碰 SQLite 绑定变量上限。
+  - **core 生命周期**：`ApmUploader.isUploadWorkerStopped(): Boolean?` 作为 additive 取证能力替代对具体 uploader 的反射式判断，`HttpApmUploader.isShutdownComplete(): Boolean` 的已发布签名保持不变；`SdkSelfMonitor` 区分 dispatcher backlog 与 outbox 深度（`outboxQueueSize`，无持久 worker 时为 -1 且字段省略）；dispatcher 模块占用键达上限时回收零占用键、全部占用时落共享 `overflow` 桶；`startModule` 在 `onStart()` 抛出时调用 `onStop()` 释放已占用资源；`ProcessModuleFilter` 以包名精确判定主进程；`shutdown` 对 store close 做一次有界重试并记录 `dispatcher_store_close_unproven`；`ProcessEventCoordinator` 在未启动/已撤回时对 IPC hand-off 调用 `onDrop` 给出准确原因。
+  - **诊断**：`DiagnosticRecorder` 每条记录只编码一次 JSONL（字节核算与文件写入复用同一行）；单条超过 `maxFileBytes` 的记录在入队前计入 drop，`DiagnosticFileStore.appendLine` 对超限行抛出 IO 异常，使“每个 segment 不超过 maxFileBytes”对任意调用方成立。
+  - **ANR/crash**：`AnrModule` 收到 SIGQUIT 后先确认主线程确实无响应（1,000 ms / 20 ms 轮询）再分析，`onStop` 在锁外卸载 handler，注册/注销异常记为 internal error，JNI handler 链回宿主原有 SIGQUIT 处置；`apm_crash_jni.c` 在 re-raise 返回后清除“处理中”标记；`NativeCrashMonitor` 改用 `emitCriticalSync`、按 1,024 字符有界读取 tombstone、按文件指纹去重且只回看 60 秒。
+  - **IO**：`NativeIoHook` 会话逐出时同步释放 session/Closeable 引用，`onClose` 不再因会话缺失提前返回；`apm_io_jni.c` 的 read/write/close 增加无锁 `in_use`/generation 预检查、每次 generation 只做一次 fstat，并保存 `xhook_unregister` 在注册/ignore/刷新失败时回滚；`IoSession` 标记 deprecated（0.3.0 移除）。
+  - **监控模块**：`ThreadMonitorModule` 不再在 `onStop` 清空线程池注册表；`BatteryModule` 首次 CPU 基线经 executor 建立且 `/proc/self/stat` 读失败时跳过窗口，`unregisterReceiver` 异常计入 internal error；`LaunchModule` 未启动时的阶段标记队列上限 256 并在 stop 清空；`ApmSlowMethodTracer` 帧栈改为并行数组（无 `Pair`/装箱/`Stack` 同步），`configureSevereThreshold()` 让 ASM 路径与 Looper 路径共用 severe 阈值；`QueryPlanAnalyzer` 按（数据库名, SQL）用 128 条 LRU 去重，同一慢查询不在每次执行时重复 EXPLAIN；`HttpRemoteConfigTransport` 禁用自动重定向、缺失 `Date` 时以 0 为锚点并移除未使用的 `clock` 参数；`OomMonitor` 对系统 low-memory/trim 边沿触发并附带系统可用内存字段；`MemorySampler` 的 `/proc/self/status` 失败计入 `memory_proc_status`。
+  - **低效/冗余**：`PersistentUploadWorker` 在 `pendingCount == 0` 时跳过 prune；`SqliteModule` 堆栈用 `buildString` 并提前截断；`RenderModule` 单次遍历累加视图树；新增 `ApmExecutors.newHandlerThread` 并让 leak check/栈采样统一使用；`ApmClassTransformer` 插桩失败不再静默返回原字节码，改为 Gradle warning（逐条 20 次后汇总）；聚合字段名/统计后缀/IPC 标注键提取为唯一常量来源；`SlowMethodModule.MODULE_NAME_REF` 与私有 `MODULE_NAME` 共享同一常量。
+  - **按兼容策略弃用而非删除**：`ProcessModuleFilter.filterModulesForProcess`、`StackFingerprinter.check/checkAt/DedupResult`、`NativeIoHook.IoSession` 标记 `@Deprecated` 并登记 0.3.0 移除计划。
+  - **测试对齐**：并发突发回归改为断言“无容量丢弃且每次丢失都有计数”，不再承诺 250 us 有界准入等待在调度器争用下永不超时；`CriticalHandoffPriorityTest` 改为端到端验证每种调用方优先级都被提升为 CRITICAL。
+- **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-04 条目。
+
 ## 2026-11-30
 
+- **真机实测驱动的 3 项稳定性/诊断优化 + 1 项测试确定性修复（公开 ABI 零变化）**：
+  - `ApmDispatcher`：`releaseQueueOccupancy` 改用 `AtomicLong queuedBytes` 与 `ConcurrentHashMap<String, AtomicInteger>`（键数上限 `128`）在 offer 前占位并在 worker drain 后无锁释放，移除 `admissionLock` 的 worker 占用争用；producer 准入保留无等待 `tryLock()` 快路径并在罕见微秒级交叠时有界等待最多 `250 us`，且淘汰前若容量已被 worker 清出则先复试 `offerTracked`，消除空队列下连续 `emit` 误触发 `DISPATCHER_ADMISSION_BUSY` 丢包的问题（新增并发突发与持续持锁有界丢包 2 项回归测试）。
+  - `apm-io`：当宿主未打包可选 `libxhook.so` 导致 `resolve_xhook_symbols()` 返回 0 时，`apm_io_jni.c` 改为抛出 `UnsatisfiedLinkError`，走 `NativeIoHookInstaller` 既有的预期 Java wrapper 降级路径，消除每次冷启动在 `diagnostics` 中产生 `ERROR io_native_install` 与 `internalErrorCount=1` 的误报噪音（仅保留真实 `xhook` 注册/刷新失败时的 `IllegalStateException`；新增 `NativeIoHookInstallerTest` 回归）。
+  - `HttpApmUploader`：在 4xx 响应已有可控 `Content-Length` 且可读时，从 `errorStream` 前 `512` 字节提取受限安全 JSON `"code"` 字段（`[A-Za-z0-9_.:-]{1,64}`）附带至告警日志（如 `403 code=scope_mismatch`），不输出原始正文或 PII；同时修复 `HttpApmUploaderTest` 中因 `ApmEventIdGenerator` 跨十六进制位宽边界与首连接过短 `soTimeout` 引起的拆批取消用例偶发失败（新增 `403` JSON 错误码测试）。
 - **审查修复两项（公开 ABI 零变化）**：`SlowMethodModule` 现场抓栈改为 `AtomicReference` 原子占位/发布，Finished 侧对"抓栈进行中"竞态在模块级 20ms 累计预算内有界等待，修复慢消息刚过阈值即结束时 `mainThreadStack` 丢失；`BatteryModule` alarm 洪泛检测窗口与上报 `durationMs` 统一使用钳制后的检测间隔（下限 1s），修复配置低于 1s 时窗口与真实调度节奏不一致导致的洪泛漏报。新增 2 个确定性回归测试（Robolectric 竞态复现 + 纯 JVM 窗口保留），两模块单测与 `apiCheck` 通过，文档门禁通过。
 - **模块注册表会话边界（语义修复，公开 ABI 零变化）**：`stop` / `revokeCollectionConsent` 的清理收尾清空模块注册表，模块名去重仅在同一会话内生效；修复 stop 后同名模块无法重新注册、以及新 init 隐式复用上一会话模块实例的问题。宿主 stop 后重启须显式重新 `register`（见 [apm-core 架构](architecture/01_apm-core.md)）。新增 stop/撤回两条注册表边界回归；core/slow-method/crash/anr/launch/webview 共 443 tests 全绿，`apiCheck` 与 24 份基线完整性通过。`.gitignore` 补充本地 collector 凭据与工具状态目录。
 

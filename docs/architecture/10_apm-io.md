@@ -1,6 +1,6 @@
 # apm-io 模块
 
-> 同步日期：2026-11-15｜模块名：`io`
+> 同步日期：2026-12-04｜模块名：`io`
 
 ## 目的与接入层次
 
@@ -10,7 +10,7 @@
 
 ### Native PLT Hook
 
-`enableNativePltHook=true` 时尝试加载 `libapm-io.so`。C 层运行时 `dlopen/dlsym` 解析 `libxhook.so`，按 xhook 的“调用方 ELF pathname”语义匹配 `.*\.so$` 的 PLT，并忽略 `libapm-io.so`/`libxhook.so` 自身，然后 hook open/openat/read/write/close；xhook 缺失或安装失败只保留宿主显式 wrapper 路径。C 回调使用 thread-local depth 防止 APM 自身 IO 递归；patched/recording 使用 C11 atomic 分离，stop 后 PLT 即使仍存在也只调用原函数，再次 start 不重复注册。Native pthread 仅在未附加时 attach JVM，并通过 pthread TLS destructor detach；非 ASCII、控制字符和字面 `%` 路径字节使用无歧义 `%HH` 编码，截断时追加完整输入的稳定哈希后缀，JNI 构造失败会清除监控异常。read/write 回调只上报有会话跟踪的文件 IO：无会话的 fd（hook 安装前已打开、socket/eventfd/管道、stdin/stdout/stderr）不属于文件 IO，直接跳过，不再以 `unknown` 计入吞吐，避免非文件 IO 污染文件吞吐统计并减少无意义 JNI 跨越；generation 校验仍防 fd 复用串线。**刻意不做每 syscall 的原生侧阈值门控**：默认 `enableThroughputStats=true` 时每次 read/write 都需上报计数，原生门控仅在关闭吞吐（非默认）时受益，且需把阈值/开关下沉 native、改 JNI 契约并真机验证，风险大于收益，故保留现状。
+`enableNativePltHook=true` 时尝试加载 `libapm-io.so`。C 层运行时 `dlopen/dlsym` 解析 `libxhook.so`，按 xhook 的“调用方 ELF pathname”语义匹配 `.*\.so$` 的 PLT，并忽略 `libapm-io.so`/`libxhook.so` 自身，然后 hook open/openat/read/write/close；可选 `libxhook.so` 未打包时 JNI 抛出 `UnsatisfiedLinkError`，由 `NativeIoHookInstaller` 按预期静默降级至宿主显式 Java wrapper（仅在 `libxhook.so` 存在但 Hook 注册/刷新失败时抛 `IllegalStateException` 计入 `io_native_install` 内部错误）。C 回调使用 thread-local depth 防止 APM 自身 IO 递归；patched/recording 使用 C11 atomic 分离，stop 后 PLT 即使仍存在也只调用原函数，再次 start 不重复注册。Native pthread 仅在未附加时 attach JVM，并通过 pthread TLS destructor detach；非 ASCII、控制字符和字面 `%` 路径字节使用无歧义 `%HH` 编码，截断时追加完整输入的稳定哈希后缀，JNI 构造失败会清除监控异常。read/write 回调只上报有会话跟踪的文件 IO：无会话的 fd（hook 安装前已打开、socket/eventfd/管道、stdin/stdout/stderr）不属于文件 IO，直接跳过，不再以 `unknown` 计入吞吐，避免非文件 IO 污染文件吞吐统计并减少无意义 JNI 跨越；generation 校验仍防 fd 复用串线。**刻意不做每 syscall 的原生侧阈值门控**：默认 `enableThroughputStats=true` 时每次 read/write 都需上报计数，原生门控仅在关闭吞吐（非默认）时受益，且需把阈值/开关下沉 native、改 JNI 契约并真机验证，风险大于收益，故保留现状。
 
 Native target 设置 16 KiB page-size linker alignment；JNI 静态方法绑定有 contract test。
 
@@ -42,7 +42,7 @@ Native target 设置 16 KiB page-size linker alignment；JNI 静态方法绑定�
 
 ## 线程与资源
 
-FD monitor 和 ReferenceQueue monitor 是 daemon/background 线程；throughput 通过操作数窗口限制事件频率。duplicate-read/small-buffer/throughput 最多保留 256 个路径，超限吞吐合并到 `<other>`；zero-copy 最多保留 256 条 copy chain，避免高基数路径造成 SDK 内存增长。duplicate-read 路径表饱和后新路径直接放弃、不再竞争全局锁（已存在路径仍无锁递增），避免高基数路径串行化包装读。Native fd session table 由 mutex 与 generation 保护，避免并发读写数据竞争和 close 后 fd 复用串线；会话只保留路径/打开时间/generation，不再累加无人读取的读写字节。Java 会话表（activeSessions/openFdPaths）上限 4096：未启用 Closeable 泄漏检测时 GC 清理线程不运行，超限逐出最旧会话，保证只创建不 close 的 wrapper 不造成无界增长。主线程回调快速构造事件，core 负责异步落盘。
+FD monitor 和 ReferenceQueue monitor 是 daemon/background 线程；throughput 通过操作数窗口限制事件频率。duplicate-read/small-buffer/throughput 最多保留 256 个路径，超限吞吐合并到 `<other>`；zero-copy 最多保留 256 条 copy chain，避免高基数路径造成 SDK 内存增长。duplicate-read 路径表饱和后新路径直接放弃、不再竞争全局锁（已存在路径仍无锁递增），避免高基数路径串行化包装读。Native fd session table 由 mutex 与 generation 保护：read/write/close 先做无锁 `in_use`/`generation` 预检查，只有通过后才加锁；fd 复用（generation 不匹配）或 fstat 失败时清除陈旧会话，每次 generation 只做一次 fstat，避免并发读写数据竞争和 close 后 fd 复用串线。会话只保留路径/打开时间/generation，不再累加无人读取的读写字节。xhook 支持时保存 `xhook_unregister` 并在注册失败、ignore 失败或刷新失败时回滚已注册 hook，避免半安装状态残留 PLT 改写。Java 会话表（activeSessions/openFdPaths）上限 4096：未启用 Closeable 泄漏检测时 GC 清理线程不运行，超限逐出最旧会话并同步释放对应的 session/Closeable 引用，保证只创建不 close 的 wrapper 不造成无界增长；`onClose` 不再因会话缺失提前返回，保证引用清理一定执行。`IoSession` 类型已标记 deprecated（计划 0.3.0 移除），运行时路径不依赖它。`countOpenFds` 扫描 `/proc/self/fd` 失败时记为 `io_fd_count` internal error，不再静默返回 0。主线程回调快速构造事件，core 负责异步落盘。
 
 Java wrapper 在底层 read/write/close 已完成后执行的全部监控 bookkeeping 都有异常隔离；业务看到的结果和异常只来自原始流。
 

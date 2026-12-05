@@ -8,6 +8,16 @@ import java.io.IOException
 internal interface DiagnosticStore {
     /** Appends one sanitized record. */
     fun append(entry: DiagnosticEntry)
+    /**
+     * Appends one record whose JSONL line the caller already encoded.
+     *
+     * Default implementation re-encodes so test doubles stay minimal; production stores override it
+     * to avoid encoding every record twice.
+     *
+     * @param entry structured diagnostic evidence
+     * @param encodedLine complete JSONL line including its trailing newline
+     */
+    fun appendEncoded(entry: DiagnosticEntry, encodedLine: String) = append(entry)
     /** Reads every retained readable record in persisted order. */
     fun readAll(): DiagnosticReadResult
     /** Returns the current retained JSONL bytes. */
@@ -45,10 +55,23 @@ internal class DiagnosticFileStore(
 
     /** Appends one JSONL entry and rotates before crossing the segment budget. */
     override fun append(entry: DiagnosticEntry) {
+        appendLine(DiagnosticJsonCodec.encode(entry) + NEWLINE)
+    }
+
+    /** Appends one already encoded JSONL line without re-encoding it. */
+    override fun appendEncoded(entry: DiagnosticEntry, encodedLine: String) {
+        appendLine(encodedLine)
+    }
+
+    /** Writes one JSONL line while keeping every segment within [DiagnosticsConfig.maxFileBytes]. */
+    private fun appendLine(line: String) {
         synchronized(lock) {
             ensureDirectory()
-            val line = DiagnosticJsonCodec.encode(entry) + NEWLINE
             val encodedBytes = line.toByteArray(Charsets.UTF_8)
+            if (encodedBytes.size > config.maxFileBytes) {
+                // The recorder rejects such records before queueing; this keeps the bound true for any caller.
+                throw IOException("Diagnostic record exceeds the segment byte bound")
+            }
             val active = segmentFile(0)
             // Rotate before appending so every segment stays within the configured hard bound.
             if (active.exists() && active.length() > 0L && active.length() + encodedBytes.size > config.maxFileBytes) {
@@ -167,7 +190,11 @@ internal class DiagnosticFileStore(
 
     /** Resolves the active file at index zero and numbered retained files thereafter. */
     private fun segmentFile(index: Int): File {
-        val name = if (index == 0) ACTIVE_FILE_NAME else "diagnostics.$index.jsonl"
+        val name = if (index == 0) {
+            ACTIVE_FILE_NAME
+        } else {
+            RETAINED_FILE_NAME_PREFIX + index + RETAINED_FILE_NAME_SUFFIX
+        }
         return File(directory, name)
     }
 
@@ -207,6 +234,10 @@ internal class DiagnosticFileStore(
     private companion object {
         /** Active JSONL segment name. */
         private const val ACTIVE_FILE_NAME = "diagnostics.jsonl"
+        /** Retained segment name prefix; the rotation index follows it. */
+        private const val RETAINED_FILE_NAME_PREFIX = "diagnostics."
+        /** Retained segment name suffix. */
+        private const val RETAINED_FILE_NAME_SUFFIX = ".jsonl"
         /** Platform-independent JSONL separator. */
         private const val NEWLINE = "\n"
     }

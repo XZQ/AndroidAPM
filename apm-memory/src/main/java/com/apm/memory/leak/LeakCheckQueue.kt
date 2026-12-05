@@ -1,10 +1,10 @@
 package com.apm.memory.leak
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import com.apm.core.Apm
+import com.apm.core.ApmExecutors
 import java.lang.ref.WeakReference
 
 /** One bounded, coalesced background GC/check queue shared by a memory-module session. */
@@ -20,11 +20,7 @@ internal class LeakCheckQueue(
     /** Serializes owner cancellation and delivery, without holding a lock during GC. */
     private val lock = Any()
     /** At most one delayed runnable is posted to this background looper. */
-    private val thread = HandlerThread(THREAD_NAME, Process.THREAD_PRIORITY_BACKGROUND).apply {
-        // daemon：与 SDK 线程治理一致，绝不阻止宿主进程/JVM 退出。
-        isDaemon = true
-        start()
-    }
+    private val thread = ApmExecutors.newHandlerThread(THREAD_NAME, Process.THREAD_PRIORITY_BACKGROUND)
     /** Background handler, exposed internally for deterministic queue verification. */
     internal val handler = Handler(thread.looper)
     /** Weak targets and scalar metadata only; no delayed lambda captures a target. */

@@ -103,8 +103,6 @@ static long long monotonic_time_ms(void) {
  * @param context 上下文（未使用）
  */
 static void sigquit_handler(int sig, siginfo_t *info, void *context) {
-    (void)info;
-    (void)context;
     /* 保存被中断代码的 errno：clock_gettime/syscall 失败时会改写 errno，
      * 处理器返回后被打断的代码可能正在读取它。 */
     int saved_errno = errno;
@@ -117,6 +115,17 @@ static void sigquit_handler(int sig, siginfo_t *info, void *context) {
      * 该线程通过 sigwait 消费信号，不会再次触发本处理器（无递归风险） */
     if (sig == SIGQUIT && s_signal_catcher_tid > 0) {
         syscall(SYS_tgkill, getpid(), s_signal_catcher_tid, SIGQUIT);
+    }
+
+    /* 宿主可能已安装自己的 SIGQUIT 处理器；记录并转发后链式调用，避免吞掉宿主行为。
+     * SIG_DFL/SIG_IGN 不是可调用函数，必须排除。 */
+    if (s_old_sigquit_action.sa_flags & SA_SIGINFO) {
+        if (s_old_sigquit_action.sa_sigaction != NULL) {
+            s_old_sigquit_action.sa_sigaction(sig, info, context);
+        }
+    } else if (s_old_sigquit_action.sa_handler != SIG_DFL &&
+               s_old_sigquit_action.sa_handler != SIG_IGN) {
+        s_old_sigquit_action.sa_handler(sig);
     }
     errno = saved_errno;
 }

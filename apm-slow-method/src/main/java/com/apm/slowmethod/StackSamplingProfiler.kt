@@ -1,7 +1,6 @@
 package com.apm.slowmethod
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import com.apm.core.ApmExecutors
 import java.util.concurrent.ConcurrentHashMap
@@ -26,12 +25,9 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
      * 显式设为普通优先级：栈采样是时间敏感型测量，若被宿主负载饿死会导致采样间隔漂移、
      * 热点统计失真。HandlerThread 默认即为普通优先级，此处显式声明以固化该契约。
      */
-    private val samplingThread = HandlerThread(THREAD_NAME).apply {
+    private val samplingThread = ApmExecutors.newHandlerThread(THREAD_NAME).apply {
         // 复用 SDK 两级优先级常量：栈采样是时间敏感型测量，用普通优先级避免被宿主负载饿死而采样失真。
         priority = ApmExecutors.PRIORITY_MEASUREMENT
-        // daemon：与 SDK 线程治理一致，绝不阻止宿主进程/JVM 退出。
-        isDaemon = true
-        start()
     }
     /** 采样线程 Handler。 */
     private val samplingHandler = Handler(samplingThread.looper)

@@ -28,8 +28,8 @@ class CpuJiffiesSampler(
     private val clock: () -> Long = ApmClock::monotonicTimeMillis
 ) {
 
-    /** 上次采样的进程 jiffies。 */
-    private var lastProcessJiffies: Long = 0L
+    /** 上次采样的进程 jiffies；null 表示尚无有效基准（首次读取失败）。 */
+    private var lastProcessJiffies: Long? = null
     /** 上次采样时间（毫秒）。 */
     private var lastSampleTime: Long = 0L
     /** 持续高 CPU 的起始时间；[NO_HIGH_CPU_SINCE] 表示当前未处于高 CPU 区间。 */
@@ -67,6 +67,18 @@ class CpuJiffiesSampler(
         }
 
         val currentJiffies = readProcessJiffies()
+        // 读取失败时跳过本窗口并保留上次基准；否则下次采样会把 0→当前值 的差额当作区间增量，
+        // 被核数上限钳制后触发误报的持续高 CPU。
+        if (currentJiffies == null) {
+            return
+        }
+        // 无有效基准（首次读取失败）：仅建立基准，不计算区间
+        val baseline = lastProcessJiffies
+        if (baseline == null) {
+            lastProcessJiffies = currentJiffies
+            lastSampleTime = clock()
+            return
+        }
         val currentTime = clock()
         // 计算间隔
         val intervalMs = currentTime - lastSampleTime
@@ -76,7 +88,7 @@ class CpuJiffiesSampler(
             return
         }
         // 计算 jiffies 增量
-        val jiffiesDelta = currentJiffies - lastProcessJiffies
+        val jiffiesDelta = currentJiffies - baseline
         // jiffies → CPU 毫秒：jiffies * (1000 / clockTickHz)
         val cpuTimeMs = jiffiesDelta.toFloat() * MILLIS_PER_SECOND / clockTickHz
         // 单核占用分数（1.0 = 占满一个核），按核数截断防御异常读数
@@ -107,24 +119,26 @@ class CpuJiffiesSampler(
     /**
      * 读取进程 jiffies。
      * 从 /proc/self/stat 获取 utime + stime。
+     *
+     * @return jiffies 总数；文件缺失或读取失败时返回 null，调用方应跳过该窗口
      */
-    private fun readProcessJiffies(): Long {
+    private fun readProcessJiffies(): Long? {
         // 测试注入的读取器优先
         jiffiesReader?.let { return it() }
         try {
             val file = File(PROC_SELF_STAT)
             if (!file.exists()) {
-                return 0L
+                return null
             }
             val reader = BufferedReader(FileReader(file), BUFFER_SIZE)
             reader.use {
-                val line = it.readLine() ?: return 0L
+                val line = it.readLine() ?: return null
                 return parseProcStatJiffies(line)
             }
         } catch (e: Exception) {
-            // /proc/self/stat 读取失败降级为 0，记入自监控便于发现持续性失效
+            // /proc/self/stat 读取失败：返回 null 让调用方跳过本窗口，并记入自监控便于发现持续性失效
             Apm.recordInternalError(ERROR_TAG_PROC_STAT_READ, e)
-            return 0L
+            return null
         }
     }
 

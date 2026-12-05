@@ -1,6 +1,6 @@
 # apm-core 模块架构
 
-> 同步日期：2026-11-30
+> 同步日期：2026-12-04
 
 ## 2026-09-12 撤回写入屏障
 
@@ -78,7 +78,7 @@ Apm.init(application, config[, occurrenceContext])
 7. `onStart()`
 8. 加入 `startedModules`
 
-启动异常被记录，不向宿主抛出。`stop` 只停止真正启动成功的模块。若 provider 实现 `ManagedDynamicConfigProvider`，core 在状态发布后启动轮询并接收“可信视图已变化”回调；回调与 register/init/stop 共用 `initLock`，会动态停止或恢复模块。provider 在模块和 dispatcher 之前停止，避免关闭过程中继续触发重配。
+启动异常被记录，不向宿主抛出；`onStart()` 抛出时会先调用该模块的 `onStop()` 释放 `onInitialize()` 已占用的资源，再把它排除在 `startedModules` 之外。`stop` 只停止真正启动成功的模块。`ProcessModuleFilter` 的主进程判定使用宿主包名精确比较（`processName == packageName`）；仅不含冒号的公开启发式保留给无包名的旧入口，无冒号的自定义 `android:process` 不会被误判为主进程。若 provider 实现 `ManagedDynamicConfigProvider`，core 在状态发布后启动轮询并接收“可信视图已变化”回调；回调与 register/init/stop 共用 `initLock`，会动态停止或恢复模块。provider 在模块和 dispatcher 之前停止，避免关闭过程中继续触发重配。
 
 ## 4. emit 路径
 
@@ -108,13 +108,16 @@ event 的 map 合并和对象构建延迟到 dispatcher worker。宿主 context 
 
 - `ArrayBlockingQueue<QueuedEvent>`
 - capacity：2048 events + 默认 8 MiB estimated retained bytes
-- producer：`tryLock` + `offer`，永不等待；锁竞争时立即 drop + self-monitor
+- producer：`tryLock` 快路径，并发冲突最多等待 250 us + `offer`；持续竞争时立即 drop + self-monitor，绝不长时间阻塞宿主线程
 - 默认 noisy-neighbor 门禁：队列达到 75% 后，同一来源模块若已占总容量 50%，后续 NORMAL/LOW 立即 drop；HIGH/CRITICAL 绕过
-- 每个排队模块使用 O(1) 占用计数；offer 前登记，offer 失败/优先级淘汰/worker drain 时释放，空模块键删除
-- `queuedBytes` 在 admission lock 下随 offer/drain/淘汰同步更新，并暴露给 `sdk_health`
+- 每个排队模块使用 `ConcurrentHashMap<String, AtomicInteger>` 计数（键数上限 128）；offer 前与 `AtomicLong queuedBytes` 一起先占位，offer 失败、优先级淘汰与 worker drain 无锁释放占用，避免 worker 唤醒反向导致空队列 `DISPATCHER_ADMISSION_BUSY` 丢弃
+- 键数达到上限时先回收零占用键；仍有在队事件的键全部占用时，新模块落到共享 `overflow` 桶。占用与释放始终使用同一解析后的键，因此回收空闲键不会让在队事件释放到别的模块计数上
+- 单一来源模块的并发突发在调度器争用下仍可能耗尽 250 us 等待并以 `DISPATCHER_ADMISSION_BUSY` 计数丢弃；回归只断言“无容量丢弃且每次丢失都有计数”，不承诺该有界等待永不超时
+- 若 worker 在淘汰判定前刚无锁释放足够容量，enqueue 先复试 `offerTracked`，避免误淘汰低优先级事件
+- `queuedBytes` 随 offer/drain/淘汰原子更新，并暴露给 `sdk_health`
 - overflow：高优先级可替换足够数量的最旧最低优先级事件，使条数和字节同时满足；同级先到先得
 - 单事件估算超过总预算时以 `DISPATCHER_BYTE_BUDGET` 立即拒绝，不进入队列
-- admission lock 同时覆盖 remove + offer，避免替换空位被并发 producer 抢占
+- admission lock 仍串行保护 producer 的隔离检查、淘汰与写入，避免替换空位被并发 producer 抢占
 - worker poll：100 ms
 - 每轮：首条 + `drainTo`，最多 32 条
 - shutdown：不再接收，继续排空已接受事件，最多等待 3 秒
@@ -139,7 +142,7 @@ resolve lazy event
 
 单个 queued event 的 lazy factory、聚合、限流或脱敏出现 recoverable `Exception` 时只丢弃该事件并记录 internal error，后续事件继续；批量存储的 recoverable 异常会把整批计入 drop，但不会让 worker 退出。`VirtualMachineError` 等 fatal VM error 不转换为 drop。
 
-默认关闭聚合时，worker 直接把单个 resolved event 送入限流/脱敏；pre-aggregated 事件只再做限流，不再为每条事件创建 `listOf(event)`；非 durable store 在存储没有拒绝项时也不再创建空的 rejected-id `HashSet`。只有真实聚合扩展或真实拒绝集合才承担对应 collection 分配。每批落盘缓冲在 worker 循环中复用（入口清空）；模块占用计数递增使用 `merge` 单次哈希查找；聚合吞没路径（事件入桶且无桶到期）不再分配输出 list。
+默认关闭聚合时，worker 直接把单个 resolved event 送入限流/脱敏；pre-aggregated 事件只再做限流，不再为每条事件创建 `listOf(event)`；非 durable store 在存储没有拒绝项时也不再创建空的 rejected-id `HashSet`。只有真实聚合扩展或真实拒绝集合才承担对应 collection 分配。每批落盘缓冲在 worker 循环中复用（入口清空）；模块占用计数复用 `ConcurrentHashMap` 中的固定 `AtomicInteger` 槽位（稳态零装箱分配）；聚合吞没路径（事件入桶且无桶到期）不再分配输出 list。
 
 启用 self-monitor 时，worker 用单调纳秒测量 `resolve`、`sampling`、`aggregate`、`rateLimit`、`sanitize` 和 `storeHandoff`。每阶段维护固定 22 桶直方图及 count/sum/max，记录路径无逐样本对象分配；周期 snapshot 通过短同步区间取得一致 count、向上取整平均微秒、保守 P95 桶上界和最大微秒后清零。`storeHandoff` 是 batch append，因此其 count 与按 event/expanded-event 运行的其他阶段不应直接比较；聚合/脱敏禁用或 pre-aggregated bypass 时相应阶段可以为零。关闭 self-monitor 时计时 helper 直接执行原 block，不读取单调时钟。这些字段不改变 worker 顺序、采样、限流或 AutoThrottle 决策。
 
@@ -153,7 +156,7 @@ worker 随 `PendingEventStore` 创建并立即开始循环：
 
 ```text
 claimPending(ownerId, batchSize, now, leaseDuration)
-  empty -> pruneExpired -> wait signal or 30s
+  empty -> pendingCount == 0 时跳过 prune -> wait signal or 30s
   non-empty -> upload once
       BatchApmUploader: one batch call
       ordinary uploader: all(event.upload)
@@ -234,7 +237,7 @@ PII sanitization 默认开启。内置文本规则覆盖手机号、邮箱、身
 
 字段快照在 async boundary 只保留 null、String、Boolean、Byte/Short/Int/Long、Float/Double、Char 和精确 BigInteger/BigDecimal 类；可变文本最多复制 64 Ki 字符后脱敏，其他对象以 `[unsupported]` 替换，不执行 arbitrary `toString`。公开 sanitizer 对直接传入的可变字段执行同样规范化；String 不截断，仍遵循既有事件/队列预算。
 
-Worker 的失败等待以 `System.nanoTime` 截止时间为准，新落盘 signal 只唤醒 idle。V3 preflight 通过可选 `ValidatingApmUploader` 识别发生身份缺失/非法行；SQLite 经 `DiscardablePendingEventStore.discardClaim` 单独按 owner 删除，并记录 `UPLOAD_PROTOCOL_REJECTED`，不把拒绝表示为成功 ACK。自定义旧 store 仅对拒绝行执行原 retry/TTL。撤回结果的 `uploadWorkerStopped` 为 nullable：true/false 表示真实 worker 退出/等待超时，custom asynchronous transport 等无证据场景为 null。
+Worker 的失败等待以 `System.nanoTime` 截止时间为准，新落盘 signal 只唤醒 idle。V3 preflight 通过可选 `ValidatingApmUploader` 识别发生身份缺失/非法行；SQLite 经 `DiscardablePendingEventStore.discardClaim` 单独按 owner 删除，并记录 `UPLOAD_PROTOCOL_REJECTED`，不把拒绝表示为成功 ACK。自定义旧 store 仅对拒绝行执行原 retry/TTL。撤回结果的 `uploadWorkerStopped` 为 nullable：true/false 表示真实 worker 退出/等待超时，无证据场景为 null。非持久路径的证据来自 `ApmUploader.isUploadWorkerStopped()`（默认 null；`HttpApmUploader` 返回其既有 `isShutdownComplete()`，`RetryingApmUploader` 同时要求本地队列已排空），该能力独立于 `HttpApmUploader.isShutdownComplete(): Boolean`，后者的已发布签名保持不变。
 
 ## 11. 自监控与降级
 
@@ -243,17 +246,17 @@ Worker 的失败等待以 `System.nanoTime` 截止时间为准，新落盘 signa
 - emit count
 - drop count/rate
 - dispatcher module-isolation drop count（同时计入总 drop）
-- queue size
-- queue estimated bytes
+- queue size / queue estimated bytes（仅 dispatcher 入口队列）
+- outbox queue size（仅 durable outbox 深度；无持久 worker 时为 -1，不与 dispatcher backlog 混用）
 - dispatcher fixed-stage count/average/P95-upper-bound/max latency
 - average/max upload latency
 - internal error count
 
-`Apm.recordInternalError` 为模块吞掉并降级的异常提供统一计数和带稳定错误码、异常类型、有限堆栈的本地记录。`sdk_health` 字段包含 `internalErrorCount`、`dispatcherModuleIsolationDropCount`、`queueBytes`、`diagnosticDroppedCount` 和 `diagnosticWriteFailureCount`，并把固定 `SdkDropReason` 与 LOW/NORMAL/HIGH/CRITICAL 计数展开为 `dropReason.*` / `dropPriority.*` 数值字段。固定阶段延迟以 `dispatcherStage.<stage>.count/avgMicros/p95UpperBoundMicros/maxMicros` 展开；P95 名称明确表明它是直方图上界，不伪装成保存原始样本后的精确分位数。队列竞争/满/字节预算/优先级淘汰/模块隔离、处理失败、采样、限流、storage reject/failure/evict、non-durable uploader reject、outbox prune、consent erase，以及 IPC pending/file/directory budget/critical failure 均有明确 reason；兼容层只返回总数时进入 `dropPriority.unattributed`。每份 health report 先写一条不含业务 payload 的独立诊断摘要，再以 HIGH 优先级尝试普通事件管线；诊断 sink 的 recoverable 失败不能阻断事件尝试，也不能递归自报错。
+`Apm.recordInternalError` 为模块吞掉并降级的异常提供统一计数和带稳定错误码、异常类型、有限堆栈的本地记录。`sdk_health` 字段包含 `internalErrorCount`、`dispatcherModuleIsolationDropCount`、`queueBytes`、`outboxQueueSize`（未知时省略）、`diagnosticDroppedCount` 和 `diagnosticWriteFailureCount`，并把固定 `SdkDropReason` 与 LOW/NORMAL/HIGH/CRITICAL 计数展开为 `dropReason.*` / `dropPriority.*` 数值字段。固定阶段延迟以 `dispatcherStage.<stage>.count/avgMicros/p95UpperBoundMicros/maxMicros` 展开；P95 名称明确表明它是直方图上界，不伪装成保存原始样本后的精确分位数。队列竞争/满/字节预算/优先级淘汰/模块隔离、处理失败、采样、限流、storage reject/failure/evict、non-durable uploader reject、outbox prune、consent erase，以及 IPC pending/file/directory budget/critical failure 均有明确 reason；兼容层只返回总数时进入 `dropPriority.unattributed`。每份 health report 先写一条不含业务 payload 的独立诊断摘要，再以 HIGH 优先级尝试普通事件管线；诊断 sink 的 recoverable 失败不能阻断事件尝试，也不能递归自报错。
 
 `AutoThrottleController` 根据 drop rate/upload latency 维护完整降级集合：drop rate > 50% 或平均上传延迟 > 10 秒立即关闭 LOW 模块，drop rate > 80% 时扩大到指定 NORMAL 模块。恢复阈值采用迟滞：连续 3 个周期 drop rate <= 20% 且平均上传延迟 <= 3 秒才释放；迟滞区间或再次退化会重置计数。`Apm` 在 `initLock` 下镜像该集合，后注册和动态配置不能绕过；恢复仍通过 `startModule` 重查进程、签名配置和灰度门禁。健康事件的 telemetry 副本仍经过同一 dispatcher，但 HIGH 优先级可在入口满载时替换更低优先级事件。
 
-独立诊断默认使用 200 条 / 4 MiB 内存环、256 条 / 4 MiB 非阻塞写队列，以及每进程 3 × 512 KiB app-private JSONL。普通日志调用线程不做文件 IO；ERROR 只可挤出较旧的非 ERROR 排队记录并计入 drop。文件失败进入冷却时 writer 在出队前等待，已接受记录不会被静默结算；读/写失败独立计数，`status()` 使用缓存磁盘字节且不遍历文件。文件异常不通过 `ApmLogger` 递归报告。
+独立诊断默认使用 200 条 / 4 MiB 内存环、256 条 / 4 MiB 非阻塞写队列，以及每进程 3 × 512 KiB app-private JSONL。每条记录在入队时只编码一次 JSONL，字节核算与文件写入复用同一行，不再二次编码。单条编码后超过 `maxFileBytes` 的记录在入队前直接计入 drop，不写入任何 segment，因此“每个 segment 不超过 maxFileBytes”对任意调用方都成立。普通日志调用线程不做文件 IO；ERROR 只可挤出较旧的非 ERROR 排队记录并计入 drop。文件失败进入冷却时 writer 在出队前等待，已接受记录不会被静默结算；读/写失败独立计数，`status()` 使用缓存磁盘字节且不遍历文件。文件异常不通过 `ApmLogger` 递归报告。
 
 进程名安全前缀 + SHA-256 前缀形成稳定独立目录，避免子进程与主进程轮转同一文件。`exportTo` 聚合最近最多 16 个进程 journal、合并当前内存证据，并以 10,000 条 / 16 MiB 双上限约束未压缩 JSONL；目标不能覆盖任一源 segment，manifest 包含格式/SDK/session/process 及截断元数据。自定义 diagnostic store 导出异常也转换为 `DiagnosticExportResult(success=false)`，不逃逸到宿主。`snapshot/exportTo` 同步兼容接口要求工作线程，宿主应优先使用 `snapshotAsync/exportToAsync`；`clear` 仅清当前进程，`clearAllProcesses` 为显式跨进程清理。
 
@@ -268,6 +271,7 @@ Worker 的失败等待以 `System.nanoTime` 截止时间为准，新落盘 signa
 - `PRIORITY_BACKGROUND = MIN_PRIORITY`
 - `PRIORITY_MEASUREMENT = NORM_PRIORITY`
 - single-thread 与 scheduled executor 工厂
+- `newHandlerThread(name, androidPriority)`：创建并启动 daemon `HandlerThread`；参数是 Android OS 线程优先级（`Process.THREAD_PRIORITY_*`），与上面两个 Java 线程优先级不是同一量纲，不能互相代入
 
 core/监控模块应使用该设施。`apm-uploader` 是下层模块，不能反向依赖 core，因此保留本地 executor。
 
@@ -282,7 +286,7 @@ core/监控模块应使用该设施。`apm-uploader` 是下层模块，不能反
 7. persistent worker shutdown 或 uploader shutdown
 8. store close
 
-这是有界优雅关闭，不承诺在系统强杀时运行；关键事件依赖同步 local hand-off 与下次进程重放。
+这是有界优雅关闭，不承诺在系统强杀时运行；关键事件依赖同步 local hand-off 与下次进程重放。store close 通过 `EventDeliveryBarrier` 取证：宿主 store 仍在执行时返回 null，SDK 有界重试一次；仍未证明则输出 warning 并记录 `dispatcher_store_close_unproven` internal error，不让 SQLite helper 随每次超时静默泄漏。
 
 Consent revocation 使用独立顺序：先在 `initLock` 下设置 sticky gate 并清空 `state`，再停止配置/业务上下文/自监控/IPC producer 与模块；dispatcher queue 直接丢弃并计入 drop，不 drain，也不 flush aggregation；persistent worker/uploader 结束后才 clear/close store。带 `Application` 的 overload 会在 runtime 已停止或冷启动时重新打开并清理 SQLite/File 路径，同时删除 IPC `.ipc/.tmp`。结果对象区分实际清理、未知计数和无法定位；重新同意需要 `grantCollectionConsent()` + `init()`。该 gate 是进程本地状态，多进程宿主负责把撤回通知送达每个 SDK 进程。
 

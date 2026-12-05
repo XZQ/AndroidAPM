@@ -1,6 +1,6 @@
 # apm-thread-monitor 模块
 
-> 同步日期：2026-11-15｜模块名：`thread_monitor`
+> 同步日期：2026-12-04｜模块名：`thread_monitor`
 
 ## 目的
 
@@ -12,7 +12,7 @@
 - same thread name count > 5 -> `duplicate_thread`
 - 连续 3 个采样周期仍 BLOCKED 的线程 -> `blocked_thread`（过滤瞬时锁竞争；恰在达到阈值那次上报一次）
 - 报告名称、状态和截断 stack（堆栈仅对确需上报的 BLOCKED 线程按线程抓取）
-- `registerThreadPool(name, ThreadPoolExecutor)` 后读取真实 pool/active/max/queue/completed；queue ≥ threshold -> `thread_pool_backlog`
+- `registerThreadPool(name, ThreadPoolExecutor)` 后读取真实 pool/active/max/queue/completed；queue ≥ threshold -> `thread_pool_backlog`。注册表跨 stop/start 保留，宿主显式 `unregister` 才释放强引用；`onStop` 不再清空注册表，避免同一模块实例重启后已注册的线程池静默失去监控
 
 ## 默认配置
 

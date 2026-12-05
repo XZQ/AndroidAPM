@@ -142,7 +142,7 @@ class ApmContext internal constructor(
      * @return true when the event reached the durable local hand-off point
      */
     fun emitCriticalSync(event: ApmEvent): Boolean {
-        val promotedPriority = criticalHandoffPriority(event.priority)
+        val promotedPriority = ApmPriority.CRITICAL
         val promotedEvent = if (event.priority == promotedPriority) {
             event
         } else {

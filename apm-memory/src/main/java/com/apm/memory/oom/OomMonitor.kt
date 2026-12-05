@@ -32,6 +32,10 @@ internal class OomMonitor(
     private val lastDumpTime = AtomicLong(0L)
     /** 是否已触发过 dump（首次不冷却）。 */
     private val hasTriggeredDump = AtomicBoolean(false)
+    /** 系统低内存告警的边沿状态，避免持续低内存期间每个采样周期重复上报。 */
+    private val systemLowMemoryReported = AtomicBoolean(false)
+    /** 系统内存接近阈值预警的边沿状态。 */
+    private val systemMemWarnReported = AtomicBoolean(false)
 
     /**
      * 检查一次快照是否触发 OOM 预警。
@@ -96,36 +100,44 @@ internal class OomMonitor(
      * - 可用内存 < 1.5 倍阈值：发送预警
      */
     private fun checkSystemLowMemory(snapshot: MemorySnapshot) {
-        // 系统已标记为低内存
+        // 系统已标记为低内存：边沿触发，持续低内存期间只告警一次，恢复后允许再次告警。
         if (snapshot.isLowMemory) {
-            reportSink.emit(MemoryReport(
-                name = EVENT_SYSTEM_LOW_MEMORY,
-                kind = ApmEventKind.ALERT,
-                severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
-                scene = snapshot.scene,
-                foreground = snapshot.foreground,
-                fields = mapOf(
-                    "systemAvailMemKb" to snapshot.systemAvailMemKb,
-                    "lowMemThresholdKb" to snapshot.lowMemThresholdKb
-                )
-            ))
+            if (systemLowMemoryReported.compareAndSet(false, true)) {
+                reportSink.emit(MemoryReport(
+                    name = EVENT_SYSTEM_LOW_MEMORY,
+                    kind = ApmEventKind.ALERT,
+                    severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
+                    scene = snapshot.scene,
+                    foreground = snapshot.foreground,
+                    fields = mapOf(
+                        FIELD_SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
+                        FIELD_LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
+                    )
+                ))
+            }
+        } else {
+            systemLowMemoryReported.set(false)
         }
-        // 可用内存接近阈值（1.5 倍以内）
-        if (snapshot.systemAvailMemKb > 0 &&
+        // 可用内存接近阈值（1.5 倍以内）：同样边沿触发，避免每个采样周期重复预警。
+        val approachingThreshold = snapshot.systemAvailMemKb > 0 &&
             snapshot.lowMemThresholdKb > 0 &&
             snapshot.systemAvailMemKb < snapshot.lowMemThresholdKb * SYSTEM_MEM_WARN_MULTIPLIER / SYSTEM_MEM_WARN_DIVISOR
-        ) {
-            reportSink.emit(MemoryReport(
-                name = EVENT_SYSTEM_MEM_WARN,
-                kind = ApmEventKind.ALERT,
-                severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
-                scene = snapshot.scene,
-                foreground = snapshot.foreground,
-                fields = mapOf(
-                    "systemAvailMemKb" to snapshot.systemAvailMemKb,
-                    "lowMemThresholdKb" to snapshot.lowMemThresholdKb
-                )
-            ))
+        if (approachingThreshold) {
+            if (systemMemWarnReported.compareAndSet(false, true)) {
+                reportSink.emit(MemoryReport(
+                    name = EVENT_SYSTEM_MEM_WARN,
+                    kind = ApmEventKind.ALERT,
+                    severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
+                    scene = snapshot.scene,
+                    foreground = snapshot.foreground,
+                    fields = mapOf(
+                        FIELD_SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
+                        FIELD_LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
+                    )
+                ))
+            }
+        } else {
+            systemMemWarnReported.set(false)
         }
     }
 
@@ -180,6 +192,10 @@ internal class OomMonitor(
         private const val EVENT_SYSTEM_LOW_MEMORY = "system_low_memory"
         /** 系统内存预警事件名。 */
         private const val EVENT_SYSTEM_MEM_WARN = "system_mem_warn"
+        /** 字段：系统可用内存（KB）。 */
+        private const val FIELD_SYSTEM_AVAIL_MEM_KB = "systemAvailMemKb"
+        /** 字段：系统低内存阈值（KB）。 */
+        private const val FIELD_LOW_MEM_THRESHOLD_KB = "lowMemThresholdKb"
         /** Native Heap 预警事件名。 */
         private const val EVENT_NATIVE_HEAP_WARN = "native_heap_warn"
         /** 系统内存预警乘数。 */

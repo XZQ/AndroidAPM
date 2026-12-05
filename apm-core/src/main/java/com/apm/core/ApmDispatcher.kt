@@ -15,11 +15,13 @@ import com.apm.core.throttle.RateLimiter
 import com.apm.core.throttle.DynamicEventPolicy
 import com.apm.core.throttle.DynamicConfigProvider
 import com.apm.uploader.ApmUploader
-import com.apm.uploader.HttpApmUploader
 import com.apm.uploader.RetryPolicy
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
 /** Runs one aggregation-maintenance tick without cancelling future ticks after recoverable failure. */
@@ -132,6 +134,9 @@ internal class ApmDispatcher(
         /** Conservative retained-byte admission weight reserved while this element is queued. */
         val estimatedBytes: Long
     ) {
+        /** 实际占用的计数键；键数达上限时为共享溢出桶，保证占用与释放使用同一键。 */
+        var occupancyKey: String = sourceModule
+
         /**
          * 解析出最终事件（可能触发延迟构建）。
          *
@@ -174,15 +179,14 @@ internal class ApmDispatcher(
     /** 待处理事件的有界队列（背压保护：满时丢弃并计数，绝不阻塞调用线程）。 */
     private val queue = ArrayBlockingQueue<QueuedEvent>(effectiveQueueCapacity)
 
-    /** Makes producer admission and overflow replacement atomic without ever waiting. */
+    /** Serializes producer admission, pressure isolation checks, and overflow eviction. */
     private val admissionLock = ReentrantLock()
 
-    /** Per-module queued occupancy guarded by [admissionLock]. */
-    private val queuedModuleCounts = HashMap<String, Int>()
+    /** Per-module queued counts incremented under [admissionLock] and released lock-free by worker. */
+    private val queuedModuleCounts = ConcurrentHashMap<String, AtomicInteger>()
 
-    /** Total reserved retained bytes guarded by [admissionLock]. */
-    @Volatile
-    private var queuedBytes = 0L
+    /** Total reserved retained bytes incremented under [admissionLock] and released lock-free by worker. */
+    private val queuedBytes = AtomicLong(0L)
 
     /** worker 循环运行标志。 */
     @Volatile
@@ -323,9 +327,9 @@ internal class ApmDispatcher(
      * @param queued 待入队元素
      */
     private fun enqueue(queued: QueuedEvent) {
-        // Producer contention drops immediately instead of delaying host work. Every producer
-        // participates so no caller can steal the slot between a priority eviction and replace.
-        if (!admissionLock.tryLock()) {
+        // Producer fast path never waits when uncontended; rare micro-overlap waits up to
+        // ADMISSION_LOCK_WAIT_MICROS instead of dropping healthy events on an empty queue.
+        if (!tryAcquireAdmissionLock()) {
             if (!skipDebugLogs) {
                 logger.d("Dispatcher admission busy, drop priority=${queued.priority}")
             }
@@ -352,6 +356,9 @@ internal class ApmDispatcher(
 
             // Once the shared queue is pressured, preserve capacity for other modules without
             // weakening delivery of HIGH/CRITICAL signals from the noisy module.
+            if (moduleIsolationEnabled) {
+                queued.occupancyKey = resolveOccupancyKey(queued.sourceModule)
+            }
             if (shouldIsolateModule(queued)) {
                 if (!skipDebugLogs) {
                     logger.d(
@@ -363,7 +370,7 @@ internal class ApmDispatcher(
                 return
             }
 
-            // The common path remains one non-blocking offer after a non-waiting lock attempt.
+            // The common path remains one non-blocking offer under producer admission.
             if (offerTracked(queued)) {
                 return
             }
@@ -371,9 +378,15 @@ internal class ApmDispatcher(
             val bytePressure = !hasByteCapacity(queued.estimatedBytes)
             val needsQueueSlot = queue.remainingCapacity() == 0
             val bytesToFree = if (bytePressure) {
-                queuedBytes - (effectiveMaxQueuedBytes - queued.estimatedBytes)
+                (queuedBytes.get() - (effectiveMaxQueuedBytes - queued.estimatedBytes))
+                    .coerceAtLeast(0L)
             } else {
                 0L
+            }
+            // Worker release runs concurrently without admissionLock; if capacity just cleared,
+            // retry offer before evicting any lower-priority event.
+            if (!needsQueueSlot && bytesToFree <= 0L && offerTracked(queued)) {
+                return
             }
             val selectedVictims = selectEvictionVictims(
                 incomingPriority = queued.priority,
@@ -467,6 +480,24 @@ internal class ApmDispatcher(
         return null
     }
 
+    /**
+     * Acquires [admissionLock] immediately on the uncontended fast path, or waits briefly on
+     * sub-millisecond producer overlap without blocking the host thread during heavy evictions.
+     *
+     * @return true when [admissionLock] was acquired; false when contention persisted past the bound
+     */
+    private fun tryAcquireAdmissionLock(): Boolean {
+        if (admissionLock.tryLock()) {
+            return true
+        }
+        return try {
+            admissionLock.tryLock(ADMISSION_LOCK_WAIT_MICROS, TimeUnit.MICROSECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     /** Returns true when a NORMAL/LOW source has consumed its pressure-time queue share. */
     private fun shouldIsolateModule(queued: QueuedEvent): Boolean {
         if (!moduleIsolationEnabled || queued.priority.value >= ApmPriority.HIGH.value) {
@@ -475,28 +506,31 @@ internal class ApmDispatcher(
         if (queue.size < moduleIsolationHighWatermarkSize) {
             return false
         }
-        return (queuedModuleCounts[queued.sourceModule] ?: 0) >= maxModuleQueueSize
+        return (queuedModuleCounts[queued.occupancyKey]?.get() ?: 0) >= maxModuleQueueSize
     }
 
-    /** Offers one element and atomically publishes its per-module occupancy before visibility. */
+    /** Offers one element after publishing its occupancy so concurrent worker drains cannot underflow. */
     private fun offerTracked(queued: QueuedEvent): Boolean {
         if (!hasByteCapacity(queued.estimatedBytes)) {
             return false
         }
-        incrementQueuedModule(queued.sourceModule)
+        // Reserve module count and retained bytes BEFORE queue visibility so lock-free worker
+        // release on an immediately drained item never observes missing reservations.
+        incrementQueuedModule(queued.occupancyKey)
+        queuedBytes.addAndGet(queued.estimatedBytes)
         if (queue.offer(queued)) {
-            queuedBytes += queued.estimatedBytes
             return true
         }
         // Roll back the reservation when the bounded queue rejected the element.
-        decrementQueuedModule(queued.sourceModule)
+        releaseQueuedBytes(queued.estimatedBytes)
+        decrementQueuedModule(queued.occupancyKey)
         return false
     }
 
     /** Returns whether one retained-byte reservation fits without integer overflow. */
     private fun hasByteCapacity(estimatedBytes: Long): Boolean {
         return estimatedBytes <= effectiveMaxQueuedBytes &&
-            queuedBytes <= effectiveMaxQueuedBytes - estimatedBytes
+            queuedBytes.get() <= effectiveMaxQueuedBytes - estimatedBytes
     }
 
     /** Removes one queued victim and releases both count and byte occupancy. */
@@ -504,44 +538,80 @@ internal class ApmDispatcher(
         if (!queue.remove(queued)) {
             return false
         }
-        decrementQueuedModule(queued.sourceModule)
-        queuedBytes = (queuedBytes - queued.estimatedBytes).coerceAtLeast(0L)
+        decrementQueuedModule(queued.occupancyKey)
+        releaseQueuedBytes(queued.estimatedBytes)
         return true
     }
 
-    /** Increments one module occupancy while [admissionLock] is held. */
+    /**
+     * 解析事件实际占用的计数键，使键数上限不会静默关闭 noisy-neighbor 隔离。
+     *
+     * @param sourceModule 归一化后的来源模块名
+     * @return 已跟踪或仍有空间时返回模块名；否则回收零占用键，全部占用时返回共享溢出桶
+     */
+    private fun resolveOccupancyKey(sourceModule: String): String {
+        if (queuedModuleCounts.containsKey(sourceModule) ||
+            queuedModuleCounts.size < MAX_TRACKED_MODULE_COUNTERS
+        ) {
+            return sourceModule
+        }
+        // 零占用键没有仍在队列中的事件引用（占用只在准入锁内增加），回收是安全的。
+        val idleKey = queuedModuleCounts.entries.firstOrNull { it.value.get() == 0 }?.key
+        if (idleKey != null) {
+            queuedModuleCounts.remove(idleKey)
+            return sourceModule
+        }
+        return OVERFLOW_SOURCE_MODULE
+    }
+
+    /** Increments one module occupancy atomically while bounding tracked module keys. */
     private fun incrementQueuedModule(sourceModule: String) {
         if (!moduleIsolationEnabled) {
             return
         }
-        // merge 保持单次哈希查找，降低准入锁内的每事件开销
-        queuedModuleCounts.merge(sourceModule, 1, Int::plus)
+        // 键已由 resolveOccupancyKey 在准入锁内定界，这里只做一次原子查找/创建。
+        queuedModuleCounts.computeIfAbsent(sourceModule) { AtomicInteger(0) }.incrementAndGet()
     }
 
-    /** Decrements one module occupancy and removes empty keys while [admissionLock] is held. */
+    /** Decrements one module occupancy lock-free and floors at zero after consent cleanup. */
     private fun decrementQueuedModule(sourceModule: String) {
         if (!moduleIsolationEnabled) {
             return
         }
-        val remaining = (queuedModuleCounts[sourceModule] ?: 1) - 1
-        if (remaining <= 0) {
-            queuedModuleCounts.remove(sourceModule)
-        } else {
-            queuedModuleCounts[sourceModule] = remaining
+        val counter = queuedModuleCounts[sourceModule] ?: return
+        while (true) {
+            val current = counter.get()
+            if (current <= 0) {
+                return
+            }
+            if (counter.compareAndSet(current, current - 1)) {
+                return
+            }
         }
     }
 
-    /** Releases occupancy for a worker-drained batch before running the potentially slow pipeline. */
-    private fun releaseQueueOccupancy(batch: List<QueuedEvent>) {
-        admissionLock.lock()
-        try {
-            for (queued in batch) {
-                decrementQueuedModule(queued.sourceModule)
-                queuedBytes = (queuedBytes - queued.estimatedBytes).coerceAtLeast(0L)
-            }
-        } finally {
-            admissionLock.unlock()
+    /** Releases retained byte budget lock-free and floors at zero after consent cleanup. */
+    private fun releaseQueuedBytes(delta: Long) {
+        if (delta <= 0L) {
+            return
         }
+        while (true) {
+            val current = queuedBytes.get()
+            val next = (current - delta).coerceAtLeast(0L)
+            if (queuedBytes.compareAndSet(current, next)) {
+                return
+            }
+        }
+    }
+
+    /** Releases occupancy for a worker-drained batch without blocking producers on [admissionLock]. */
+    private fun releaseQueueOccupancy(batch: List<QueuedEvent>) {
+        var releasedBytes = 0L
+        for (queued in batch) {
+            decrementQueuedModule(queued.occupancyKey)
+            releasedBytes += queued.estimatedBytes
+        }
+        releaseQueuedBytes(releasedBytes)
     }
 
     /**
@@ -554,7 +624,7 @@ internal class ApmDispatcher(
      * @return true when local persistence succeeded
      */
     fun dispatchCriticalSync(event: ApmEvent): Boolean {
-        val promotedPriority = criticalHandoffPriority(event.priority)
+        val promotedPriority = ApmPriority.CRITICAL
         selfMonitor?.recordEmit()
         if (shutdown) {
             selfMonitor?.recordDrop(promotedPriority, SdkDropReason.DISPATCHER_SHUTDOWN)
@@ -622,7 +692,7 @@ internal class ApmDispatcher(
             }
 
             // 更新队列积压快照供自监控上报
-            selfMonitor?.updateQueuePressure(queue.size, queuedBytes)
+            selfMonitor?.updateQueuePressure(queue.size, queuedBytes.get())
         }
     }
 
@@ -819,7 +889,16 @@ internal class ApmDispatcher(
         } else {
             shutdownPhase("uploader") { uploader.shutdown() }
         }
-        EventDeliveryBarrier.erase { shutdownPhase("store") { store.close() } }
+        // 屏障返回 null 表示宿主 store/transport 仍在执行、关闭未被证明。优雅关闭不能像撤回那样
+        // 只报告未证明就结束，否则 SQLite helper 会随每次超时泄漏；这里有界重试并让失败可见。
+        var storeCloseProven = EventDeliveryBarrier.erase { shutdownPhase("store") { store.close() } }
+        if (storeCloseProven == null) {
+            storeCloseProven = EventDeliveryBarrier.erase { shutdownPhase("store") { store.close() } }
+        }
+        if (storeCloseProven == null) {
+            logger.w("Store close unproven after bounded retry; host delivery still in progress")
+            Apm.recordInternalError(ERROR_STORE_CLOSE_UNPROVEN)
+        }
     }
 
     /**
@@ -854,7 +933,7 @@ internal class ApmDispatcher(
         } else {
             shutdownPhase("uploader") {
                 uploader.shutdown()
-                uploadWorkerStopped = (uploader as? HttpApmUploader)?.isShutdownComplete()
+                uploadWorkerStopped = uploader.isUploadWorkerStopped()
             }
         }
 
@@ -911,8 +990,11 @@ internal class ApmDispatcher(
             val discarded = queue.size
             val priorityCounts = queue.groupingBy(QueuedEvent::priority).eachCount()
             queue.clear()
-            queuedModuleCounts.clear()
-            queuedBytes = 0L
+            // Zero active counters instead of removing nodes so concurrent release drains stay safe.
+            for (counter in queuedModuleCounts.values) {
+                counter.set(0)
+            }
+            queuedBytes.set(0L)
             selfMonitor?.recordDropsByPriority(
                 totalCount = discarded,
                 priorityCounts = priorityCounts,
@@ -1064,8 +1146,17 @@ internal class ApmDispatcher(
         /** Offset used to round a positive integer percentage upward. */
         private const val PERCENT_ROUNDING_OFFSET = 99L
 
+        /** Upper bound on producer wait during simultaneous lock contention without risking host jank. */
+        private const val ADMISSION_LOCK_WAIT_MICROS = 250L
+
+        /** Upper bound on distinct module occupancy counters to prevent high-cardinality growth. */
+        private const val MAX_TRACKED_MODULE_COUNTERS = 128
+
         /** Stable bucket for a missing or blank source module. */
         private const val UNKNOWN_SOURCE_MODULE = "unknown"
+
+        /** Shared occupancy bucket used when every tracked module key is actively occupied at the cap. */
+        private const val OVERFLOW_SOURCE_MODULE = "overflow"
 
         /** Fixed low-to-high eviction passes; queue iteration preserves FIFO within each pass. */
         private val EVICTION_PRIORITY_ORDER = arrayOf(
@@ -1087,6 +1178,9 @@ internal class ApmDispatcher(
 
         /** Internal-error tag for a failed aggregation shutdown flush. */
         private const val ERROR_AGGREGATION_FLUSH = "dispatcher_aggregation_flush"
+
+        /** 自监控 tag：优雅关闭时有界重试后仍无法证明 store 已关闭。 */
+        private const val ERROR_STORE_CLOSE_UNPROVEN = "dispatcher_store_close_unproven"
 
         /** Internal-error tag for a failed periodic aggregation maintenance tick. */
         private const val ERROR_AGGREGATION_MAINTENANCE = "dispatcher_aggregation_maintenance"

@@ -122,7 +122,9 @@ internal class DiagnosticRecorder(
             stackTrace = throwable.stackTrace,
             stackHash = throwable.stackHash
         )
-        val sizedEntry = SizedEntry(entry, encodedSizeBytes(entry))
+        // Encode once: the same JSONL line feeds both byte accounting and the file sink.
+        val encodedLine = DiagnosticJsonCodec.encode(entry) + NEWLINE
+        val sizedEntry = SizedEntry(entry, encodedLine, encodedLine.toByteArray(Charsets.UTF_8).size.toLong())
         addToMemory(sizedEntry)
         if (!accepting.get()) {
             // A stopped runtime preserves memory evidence but cannot promise persistence.
@@ -263,6 +265,12 @@ internal class DiagnosticRecorder(
 
     /** Offers one entry to the bounded writer queue with ERROR preference. */
     private fun enqueue(entry: SizedEntry) {
+        if (entry.encodedBytes > config.maxFileBytes) {
+            // A single record larger than one segment can never satisfy the store's hard bound, so it is
+            // counted as a loss instead of being written into a fresh segment that exceeds maxFileBytes.
+            droppedRecords.incrementAndGet()
+            return
+        }
         if (offerQueued(entry)) {
             return
         }
@@ -315,7 +323,7 @@ internal class DiagnosticRecorder(
             if (sizedEntry == null) {
                 continue
             }
-            persist(sizedEntry.entry)
+            persist(sizedEntry)
             settlePendingWrite()
         }
     }
@@ -362,10 +370,10 @@ internal class DiagnosticRecorder(
     }
 
     /** Persists one dequeued entry and updates the disk-byte cache. */
-    private fun persist(entry: DiagnosticEntry) {
+    private fun persist(sizedEntry: SizedEntry) {
         val now = clockMs()
         try {
-            store.append(entry)
+            store.appendEncoded(sizedEntry.entry, sizedEntry.encodedLine)
             fileSinkHealthy.set(true)
             nextFileRetryAtMs.set(0L)
             try {
@@ -410,11 +418,6 @@ internal class DiagnosticRecorder(
         }
     }
 
-    /** Returns the UTF-8 JSONL footprint used for variable-sized buffer accounting. */
-    private fun encodedSizeBytes(entry: DiagnosticEntry): Long {
-        return (DiagnosticJsonCodec.encode(entry) + NEWLINE).toByteArray(Charsets.UTF_8).size.toLong()
-    }
-
     /** Marks one accepted queue record as written, failed, skipped, or evicted. */
     private fun settlePendingWrite() {
         pendingWrites.decrementAndGet()
@@ -438,10 +441,12 @@ internal class DiagnosticRecorder(
         private const val NEWLINE = "\n"
     }
 
-    /** Entry paired with its immutable encoded JSONL footprint. */
+    /** Entry paired with its immutable encoded JSONL line and footprint. */
     private data class SizedEntry(
         /** Structured diagnostic evidence. */
         val entry: DiagnosticEntry,
+        /** Already encoded JSONL line including the trailing newline. */
+        val encodedLine: String,
         /** UTF-8 JSONL bytes consumed by the entry. */
         val encodedBytes: Long
     )

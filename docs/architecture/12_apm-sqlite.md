@@ -1,6 +1,6 @@
 # apm-sqlite 模块
 
-> 同步日期：2026-11-15｜模块名：`sqlite`
+> 同步日期：2026-12-04｜模块名：`sqlite`
 
 ## 目的与接入
 
@@ -42,7 +42,7 @@ wrapper 覆盖常用 `rawQuery/query/insert/update/delete/execSQL` 并自动计�
 
 ## 线程与开销
 
-写操作在原数据库调用边界测量；查询 Cursor 具有惰性，因此 wrapper 在第一次 move/count 时测量真正的首次结果消费，而不是把 Cursor 构造时间误报为查询耗时。QueryPlan 可能额外执行一次 explain，因此只在阈值后触发；EXPLAIN 使用完整原 SQL 和绑定参数，只有事件字段会截断。所有 report 都隔离异常，数据库已完成的结果或原始异常不会被监控覆盖。事件落盘由 core 异步完成。
+写操作在原数据库调用边界测量；查询 Cursor 具有惰性，因此 wrapper 在第一次 move/count 时测量真正的首次结果消费，而不是把 Cursor 构造时间误报为查询耗时。QueryPlan 可能额外执行一次 explain，因此只在阈值后触发；EXPLAIN 使用完整原 SQL 和绑定参数，只有事件字段会截断。`QueryPlanAnalyzer` 按（数据库名, SQL）做有界（128 条 LRU）去重，同一语句在同一数据库上每个模块会话只执行一次 EXPLAIN 并只上报一次结构问题；未达到阈值的调用不占用去重槽位，不同数据库上的同一 SQL 仍分别分析。主线程操作的堆栈用单次 `buildString` 构造并在达到上限时提前停止遍历，不为被截断的帧继续分配。所有 report 都隔离异常，数据库已完成的结果或原始异常不会被监控覆盖。事件落盘由 core 异步完成。
 
 ## 边界
 

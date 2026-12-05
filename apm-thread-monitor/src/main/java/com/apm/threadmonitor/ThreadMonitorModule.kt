@@ -92,7 +92,8 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
         apmContext?.setHostIntegrationModuleActive(HostIntegrationPoint.THREAD_POOL, false)
         scheduler?.shutdownNow()
         scheduler = null
-        threadPools.clear()
+        // 宿主显式注册的线程池跨模块会话仍然有效，只清理运行期状态；
+        // 清空注册表会让 stop/start 后宿主必须重新注册才能恢复 backlog 监控。
         blockedStreaks.clear()
     }
 

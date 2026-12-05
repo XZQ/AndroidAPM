@@ -48,14 +48,69 @@ class QueryPlanAnalyzerTest {
         assertFalse(disabled.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL))
     }
 
-    /** 耗时达到阈值（含等于）才分析。 */
+    /** 耗时达到阈值（含等于）才分析；每条断言使用独立 SQL，避免被会话级去重拦截。 */
     @Test
     fun `shouldAnalyze respects duration threshold`() {
+        val fresh = QueryPlanAnalyzer(SqliteConfig())
         val config = SqliteConfig()
         assertEquals(DEFAULT_QUERY_PLAN_THRESHOLD_MS, config.queryPlanThresholdMs)
-        assertFalse(analyzer.shouldAnalyze(durationMs = DEFAULT_QUERY_PLAN_THRESHOLD_MS - 1, sql = SELECT_SQL))
-        assertTrue(analyzer.shouldAnalyze(durationMs = DEFAULT_QUERY_PLAN_THRESHOLD_MS, sql = SELECT_SQL))
-        assertTrue(analyzer.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL))
+        assertFalse(
+            fresh.shouldAnalyze(
+                durationMs = DEFAULT_QUERY_PLAN_THRESHOLD_MS - 1,
+                sql = "SELECT * FROM users WHERE id = ?"
+            )
+        )
+        assertTrue(
+            fresh.shouldAnalyze(
+                durationMs = DEFAULT_QUERY_PLAN_THRESHOLD_MS,
+                sql = "SELECT * FROM orders WHERE id = ?"
+            )
+        )
+        assertTrue(
+            fresh.shouldAnalyze(
+                durationMs = SLOW_DURATION_MS,
+                sql = "SELECT * FROM items WHERE id = ?"
+            )
+        )
+    }
+
+    /** 同一数据库上的同一 SQL 每个会话只分析一次，避免每次慢查询都重复执行 EXPLAIN。 */
+    @Test
+    fun `shouldAnalyze deduplicates the same statement per database`() {
+        val fresh = QueryPlanAnalyzer(SqliteConfig())
+
+        assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL, databaseName = "app.db"))
+        assertFalse(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL, databaseName = "app.db"))
+        // 不同数据库的 schema/索引可能不同，同一 SQL 仍需分别分析。
+        assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL, databaseName = "other.db"))
+    }
+
+    /** 未达到阈值的调用不占用去重槽位，之后真正达到阈值时仍会分析。 */
+    @Test
+    fun `shouldAnalyze does not consume dedup slot below threshold`() {
+        val fresh = QueryPlanAnalyzer(SqliteConfig())
+
+        assertFalse(fresh.shouldAnalyze(durationMs = DEFAULT_QUERY_PLAN_THRESHOLD_MS - 1, sql = SELECT_SQL))
+        assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = SELECT_SQL))
+    }
+
+    /** 去重表有界：超过容量后最旧的语句被淘汰并可再次分析。 */
+    @Test
+    fun `shouldAnalyze dedup cache is bounded`() {
+        val fresh = QueryPlanAnalyzer(SqliteConfig())
+        val firstSql = "SELECT * FROM t WHERE id = 0"
+        assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = firstSql))
+        repeat(DEDUP_CACHE_CAPACITY) { index ->
+            assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = "SELECT * FROM t WHERE id = ${index + 1}"))
+        }
+        // 最旧的 firstSql 已被淘汰；而最新写入的语句仍在表中。
+        assertTrue(fresh.shouldAnalyze(durationMs = SLOW_DURATION_MS, sql = firstSql))
+        assertFalse(
+            fresh.shouldAnalyze(
+                durationMs = SLOW_DURATION_MS,
+                sql = "SELECT * FROM t WHERE id = $DEDUP_CACHE_CAPACITY"
+            )
+        )
     }
 
     /** 非可分析语句即使在阈值之上也不分析。 */
@@ -185,6 +240,8 @@ class QueryPlanAnalyzerTest {
 
         /** 默认 EXPLAIN 阈值：50ms。 */
         private const val DEFAULT_QUERY_PLAN_THRESHOLD_MS = 50L
+        /** 去重表容量，须与 QueryPlanAnalyzer 的 MAX_ANALYZED_STATEMENT_CACHE 保持一致。 */
+        private const val DEDUP_CACHE_CAPACITY = 128
 
         /** 全表扫描问题类型。 */
         private const val ISSUE_TYPE_FULL_SCAN = "SCAN_TABLE"

@@ -16,6 +16,20 @@ import com.apm.model.ApmSeverity
  */
 class QueryPlanAnalyzer(private val config: SqliteConfig) {
 
+    /** 已分析 (数据库名, SQL) 的有界 LRU 去重表，访问由自身监视器保护。 */
+    private val analyzedStatements = object : LinkedHashMap<StatementKey, Boolean>(ANALYZED_STATEMENT_INITIAL_CAPACITY, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<StatementKey, Boolean>?): Boolean =
+            size > MAX_ANALYZED_STATEMENT_CACHE
+    }
+
+    /**
+     * 去重键。同一条 SQL 在不同数据库上可能有不同的 schema/索引，必须分别分析。
+     *
+     * @property databaseName 数据库名称
+     * @property sql 原始 SQL 文本
+     */
+    private data class StatementKey(val databaseName: String, val sql: String)
+
     /**
      * 查询计划问题数据类。
      */
@@ -39,11 +53,31 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
         return trimmed.startsWith(SQL_SELECT) || trimmed.startsWith(SQL_WITH)
     }
 
-    /** Applies the public enable switch and duration threshold before EXPLAIN. */
-    internal fun shouldAnalyze(durationMs: Long, sql: String): Boolean {
-        return config.enableQueryPlanAnalysis &&
-            durationMs >= config.queryPlanThresholdMs &&
-            isAnalyzable(sql)
+    /**
+     * Applies the public enable switch and duration threshold before EXPLAIN.
+     *
+     * @param durationMs 查询耗时（毫秒）
+     * @param sql 原始 SQL 文本
+     * @param databaseName 数据库名称；不同数据库上的同一 SQL 分别去重
+     * @return true 表示本次需要执行 EXPLAIN QUERY PLAN
+     */
+    internal fun shouldAnalyze(durationMs: Long, sql: String, databaseName: String = ""): Boolean {
+        if (!config.enableQueryPlanAnalysis ||
+            durationMs < config.queryPlanThresholdMs ||
+            !isAnalyzable(sql)
+        ) {
+            return false
+        }
+        // EXPLAIN 必须在宿主调用线程同步执行：数据库句柄只在这次调用内有效，不能延后到后台。
+        // 因此用有界去重避免同一条慢 SELECT 每次执行都重复付出查询计划开销。
+        val key = StatementKey(databaseName, sql)
+        synchronized(analyzedStatements) {
+            if (analyzedStatements.containsKey(key)) {
+                return false
+            }
+            analyzedStatements[key] = true
+        }
+        return true
     }
 
     /**
@@ -122,6 +156,12 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
     companion object {
         /** 自监控 tag：EXPLAIN QUERY PLAN 执行失败。 */
         private const val ERROR_TAG_EXPLAIN_PLAN = "sqlite_explain_plan"
+
+        /** 已分析 (数据库, SQL) 去重表容量上限，防止高基数 SQL 让缓存无界增长。 */
+        private const val MAX_ANALYZED_STATEMENT_CACHE = 128
+
+        /** 去重表初始容量。 */
+        private const val ANALYZED_STATEMENT_INITIAL_CAPACITY = 16
 
         /** 全表扫描问题类型。 */
         private const val ISSUE_TYPE_FULL_SCAN = "SCAN_TABLE"

@@ -31,10 +31,6 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-/** Promotes every dedicated synchronous hand-off to the strongest storage priority. */
-internal fun criticalHandoffPriority(requested: ApmPriority): ApmPriority =
-    if (requested == ApmPriority.CRITICAL) requested else ApmPriority.CRITICAL
-
 /** Runs independent internal-error sinks without allowing one recoverable failure to block the other. */
 internal inline fun recordInternalErrorSafely(
     selfMonitorSink: () -> Unit,
@@ -133,7 +129,8 @@ object Apm {
     private var retiringState: State? = null
 
     /**
-     * 初始化 APM 框架。只能在主线程调用一次。
+     * 初始化 APM 框架。须在主线程调用；同一时刻只保留一个运行时会话，
+     * 已初始化时重复调用直接返回，stop/同意撤回清理完成后可再次 init。
      *
      * 执行流程：
      * 1. 加锁检查是否已初始化（防重入）
@@ -569,7 +566,8 @@ object Apm {
         extras: Map<String, String> = emptyMap()
     ): Boolean {
         val currentState = state ?: return false
-        val effectivePriority = criticalHandoffPriority(priority)
+        // 专用同步交接一律提升到最强存储优先级，调用方传入的较低优先级不生效。
+        val effectivePriority = ApmPriority.CRITICAL
         // critical 路径保持全同步：立即构建并持久化
         val event = buildEvent(
             currentState, module, name, kind, severity, effectivePriority, scene, foreground,
@@ -595,7 +593,7 @@ object Apm {
         val snapshot = frozen.copy(
             globalContext = currentState.context.config.defaultContext + bizContext + frozen.globalContext,
             processName = frozen.processName.ifEmpty { source.processName },
-            priority = if (critical) criticalHandoffPriority(event.priority) else event.priority
+            priority = if (critical) ApmPriority.CRITICAL else event.priority
         )
         val occurrenceBound = frozen.occurrence?.let(snapshot::withOccurrenceContext) ?: snapshot
         // A stop/re-init or reentrant provider cannot turn this captured context into the new runtime.
@@ -691,7 +689,22 @@ object Apm {
                 currentState.context.logger.withComponent(module.name)
             )
             module.onInitialize(moduleContext)
-            module.onStart()
+            try {
+                module.onStart()
+            } catch (error: Exception) {
+                // onStart 可能已注册监听/线程；模块不会进入 startedModules，stop 也就永远不会
+                // 调用它的 onStop。这里立即释放已建立的资源，再把失败交给外层边界。
+                runRecoverableBoundary(
+                    block = { module.onStop() },
+                    onFailure = { cleanupError ->
+                        currentState.context.logger.e(
+                            "Failed to clean up module=${module.name} after start failure",
+                            cleanupError
+                        )
+                    }
+                )
+                throw error
+            }
             currentState.startedModules += module
             currentState.context.logger.d("Started module=${module.name}")
             },
@@ -945,6 +958,7 @@ object Apm {
         val processAllowed = ProcessModuleFilter.shouldRunInCurrentProcess(
             moduleName = module.name,
             processName = currentState.context.processName,
+            packageName = currentState.context.application.packageName,
             strategy = config.processStrategy,
             customMapping = config.customProcessModules
         )

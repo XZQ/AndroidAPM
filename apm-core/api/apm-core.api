@@ -161,6 +161,8 @@ public final class com/apm/core/ApmExecutors {
 	public static final field INSTANCE Lcom/apm/core/ApmExecutors;
 	public static final field PRIORITY_BACKGROUND I
 	public static final field PRIORITY_MEASUREMENT I
+	public final fun newHandlerThread (Ljava/lang/String;I)Landroid/os/HandlerThread;
+	public static synthetic fun newHandlerThread$default (Lcom/apm/core/ApmExecutors;Ljava/lang/String;IILjava/lang/Object;)Landroid/os/HandlerThread;
 	public final fun newSingleThreadExecutor (Ljava/lang/String;I)Ljava/util/concurrent/ExecutorService;
 	public static synthetic fun newSingleThreadExecutor$default (Lcom/apm/core/ApmExecutors;Ljava/lang/String;IILjava/lang/Object;)Ljava/util/concurrent/ExecutorService;
 	public final fun newSingleThreadScheduledExecutor (Ljava/lang/String;I)Ljava/util/concurrent/ScheduledExecutorService;
@@ -713,6 +715,7 @@ public final class com/apm/core/selfmonitor/SdkHealthReport {
 	public final fun getEmitCount ()J
 	public final fun getInternalErrorCount ()J
 	public final fun getMaxUploadLatencyMs ()J
+	public final fun getOutboxQueueSize ()Ljava/lang/Integer;
 	public final fun getQueueBytes ()J
 	public final fun getQueueSize ()I
 	public final fun getReportTimestamp ()J

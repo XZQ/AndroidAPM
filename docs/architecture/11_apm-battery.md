@@ -1,6 +1,6 @@
 # apm-battery 模块
 
-> 同步日期：2026-11-30｜模块名：`battery`
+> 同步日期：2026-12-04｜模块名：`battery`
 
 ## 目的与真实接入
 
@@ -37,7 +37,9 @@
 
 ## 线程与资源
 
-scheduled background executor 周期检查；BroadcastReceiver 接收电量变化；CPU sampler 读取 proc。活动 tag/时间戳用并发集合保存并定期清理。
+scheduled background executor 周期检查；BroadcastReceiver 接收电量变化；CPU sampler 读取 proc。活动 tag/时间戳用并发集合保存并定期清理。CPU 基线在首次启动时通过 executor 建立，模块启动线程不读取 `/proc`；模块停止时 `unregisterReceiver` 的 recoverable 异常记为 `battery_receiver_unregister` internal error。
+
+`CpuJiffiesSampler` 在 `/proc/self/stat` 暂时不可读时保留上一次有效基线并跳过该窗口的 CPU 占用计算，恢复后重新建立基线；不会把读失败的 0 值当作真实 tick 下降，避免单次读异常产生虚假的 0% 或溢出占用。
 
 ## 边界
 

@@ -1,6 +1,6 @@
 # apm-model / apm-storage / apm-uploader 架构
 
-> 同步日期：2026-11-15
+> 同步日期：2026-12-04
 
 ## 1. 分层关系
 
@@ -161,7 +161,9 @@ v1 没有可逆 payload，升级到 v2 时直接重建表；旧行不能安全�
 - retry_count ≥ caller threshold
 - timestamp 早于当前时间减 maxAge
 
-Persistent worker 按 `config.maxRetries`（默认 3，即累计 `maxRetries + 1 = 4` 次失败后 prune）与 7 天 TTL（`OUTBOX_TTL_MS`）清理过期行。
+Persistent worker 按 `config.maxRetries`（默认 3，即累计 `maxRetries + 1 = 4` 次失败后 prune）与 7 天 TTL（`OUTBOX_TTL_MS`）清理过期行。空闲周期先读 `pendingCount`，为 0 时跳过 prune 查询，避免空 outbox 上的周期性全表扫描。
+
+所有按 ID 集合执行的写语句（lease 更新、claim ACK/失败/重试标记、pending 删除、容量裁剪）都以 500 个 ID 为一批分片，避免 SQLite 绑定变量上限随批量大小变化而失败；同一行只会落在一个分片内。
 
 ## 6. FileEventStore 兼容路径
 
@@ -182,6 +184,7 @@ interface ApmUploader {
     fun upload(event: ApmEvent): Boolean
     fun retryAfterHintMs(): Long?
     fun shutdown()
+    fun isUploadWorkerStopped(): Boolean?   // 默认 null = 无退出证据
 }
 
 interface BatchApmUploader : ApmUploader {
@@ -189,7 +192,7 @@ interface BatchApmUploader : ApmUploader {
 }
 ```
 
-`true` 表示上传成功或被可靠接管。对于 persistent worker，只有完整 batch 为 true 才会确认删除。
+`true` 表示上传成功或被可靠接管。对于 persistent worker，只有完整 batch 为 true 才会确认删除。`isUploadWorkerStopped()` 是 additive 的可空能力：`HttpApmUploader` 返回其既有 `isShutdownComplete(): Boolean`，`RetryingApmUploader` 还要求本地队列已排空；既有实现无需覆写。core 撤回结果据此填充 `uploadWorkerStopped`，不会为取证去反射 uploader 内部状态。
 
 ## 8. HttpApmUploader
 
@@ -202,8 +205,8 @@ interface BatchApmUploader : ApmUploader {
 - 可选逐请求 endpoint；远程覆盖只接受无 user-info 的 HTTPS URL，异常回退 bootstrap 地址
 - 所有 header 在获取 output stream 前设置
 - legacy 格式以 2xx 为成功；V2 还要求 exact whole-batch ACK
-- 429/503 解析 `Retry-After` 秒数或 HTTP-date；超大秒数做饱和乘法，再由 worker 限制为 60 秒
-- ACK 仅按响应 Header 判断；只排空已到达、已知长度且不超过 64 KiB 的 plain response/error body以尝试 keep-alive，遇到未知/压缩/大响应或尚未到达的字节立即断开，不等待 EOF。排空失败不改变 Header ACK 判定
+- 429/503 解析 `Retry-After` 秒数或 HTTP-date；超大秒数做饱和乘法，再由 worker 限制为 60 秒。传输异常会清空上次 hint，下一次重试不会复用已过期响应的建议延迟
+- ACK 仅按响应 Header 判断；只排空已到达、已知长度且不超过 64 KiB 的 plain response/error body 以尝试 keep-alive，遇到未知/压缩/大响应或尚未到达的字节立即断开，不等待 EOF。4xx 排空时会从前 512 字节 JSON 提取受限安全 `"code"`（`[A-Za-z0-9_.:-]{1,64}`）附带至告警日志，不输出原文正文或 PII；排空失败不改变 Header ACK 判定
 - 网络异常返回 false 并 disconnect
 
 legacy 每个序列化事件包含 eventId，但没有 batch ID，HTTP 2xx 是整批唯一确认信号。V2/V3 body 都是 `ApmBatchEnvelope`：包含 schema/SDK、固定 resource、retry-stable batchId、repeated events 和 field-15 typed values；V3 还要求每个 event 的 field-16 occurrence，并使用 schema byte 3 与 `b3-` prefix。gzip 前完整 envelope 默认限制 1 MiB、绝对 4 MiB，按实际编码拆分（serializer 每事件只编码一次，用单事件探针锚定固定组件大小后以精确增量字节判定拆分边界），单事件超预算不打开连接。transport 拥有 `X-Apm-Schema-Version` / `Sdk-Version` / `Batch-Id` / `Event-Count`，宿主 Header 不能覆盖；response schema/batchId/eventCount 全匹配才成功，不支持 partial ACK。schema/eventCount 只接受正整数的规范无符号十进制，拒绝前导零、正号、负号和溢出；batchId 逐字节匹配。前一物理 batch 已 ACK、后一批失败时逻辑 claim 返回失败并可能整组重发，Collector 继续按 eventId 去重。当前 strict 规范见 [V3](../protocol/COLLECTOR_WIRE_V3.md)，兼容规范见 [V2](../protocol/COLLECTOR_WIRE_V2.md)。动态凭据 provider 失败时返回 false，durable outbox 不删除该批；不会缓存并复用上一个可能已撤销的 Token。core strict built-in HTTP 在 factory 之前要求 HTTPS/V3/resource/occurrence/batch headroom（显式非 Logcat custom uploader 除外）；当前自动 Provider 无 occurrence-aware overload，不能承担 V3 初始化。同意撤回先停止 persistent worker/uploader，再调用 store clear；冷启动 overload 同时清理 SQLite、File 与 IPC artifacts。
@@ -235,6 +238,8 @@ claimPending(owner, lease)
 - worker 与 scheduler 由同一模块内命名 factory 创建，显式 daemon / `Thread.MIN_PRIORITY`
 - 不使用 `Thread.sleep`
 - shutdown 有界 drain；尚未到期的内存 retry 会被取消并释放 payload，容量淘汰也取消对应延迟任务
+- 服务端 hint 与本地退避取较大值，且 hint 自身也被钳制到 60 秒，异常 `Retry-After` 不会无限拉长重试间隔
+- drain 超时后若 delegate 仍在途，只在没有在途传输时中断 worker；忽略 interrupt 的同步 delegate 会被放弃并输出带 `shutdownAbandoned` 计数的 warning。传输结束后清除残留 interrupt 状态，避免把 SDK 的关闭信号泄漏给后续宿主任务
 
 这条路径是 best effort，不替代 SQLite outbox。线程 factory 保持 `apm-uploader -> apm-model` 的依赖边界，不反向依赖 `apm-core`；稳定线程名为 `apm-upload-retry` 与 `apm-upload-retry-scheduler`。
 

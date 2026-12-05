@@ -152,9 +152,12 @@ class HttpApmUploaderTest {
     @Test
     fun `shutdown cancels active response and prevents next split request`() {
         ServerSocket(0).use { server ->
-            server.soTimeout = 500
+            server.soTimeout = 3_000
             val events = listOf(event("cancel-a"), event("cancel-b"))
             val first = ApmBatchEnvelopeSerializer.serialize(listOf(events.first()), RESOURCE)
+            val second = ApmBatchEnvelopeSerializer.serialize(listOf(events.last()), RESOURCE)
+            // Guard against ApmEventIdGenerator crossing a hex-width boundary between adjacent events.
+            val singleEventBudget = maxOf(first.payload.size, second.payload.size)
             val received = CountDownLatch(1)
             val releaseResponse = CountDownLatch(1)
             val requestCount = AtomicInteger()
@@ -176,16 +179,18 @@ class HttpApmUploaderTest {
                                 "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
                         } catch (_: IOException) { /* cancellation may already have closed the socket */ }
                     }
+                    // Apply the short idle window only to prove no follow-up split POST arrives.
+                    server.soTimeout = 500
                     server.accept().use { requestCount.incrementAndGet() }
                 } catch (_: SocketTimeoutException) { /* no second POST is the expected outcome */ }
                 catch (_: IOException) { /* test cleanup closes the listener */ }
             }.apply { isDaemon = true; name = "http-cancel-test-server"; start() }
-            val uploader = versionedUploader("http://127.0.0.1:${server.localPort}/events", first.payload.size)
+            val uploader = versionedUploader("http://127.0.0.1:${server.localPort}/events", singleEventBudget)
             val client = Thread { result.set(uploader.uploadBatch(events)) }.apply {
                 isDaemon = true; name = "http-cancel-test-client"; start()
             }
             try {
-                assertTrue(received.await(3, TimeUnit.SECONDS))
+                assertTrue(received.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 val stopped = CountDownLatch(1)
                 Thread { uploader.shutdown(); stopped.countDown() }.apply { isDaemon = true; start() }
                 assertTrue("shutdown must not wait on the blocked platform disconnect lock", stopped.await(1, TimeUnit.SECONDS))
@@ -491,6 +496,35 @@ class HttpApmUploaderTest {
         }
     }
 
+    /** 4xx JSON error codes surface for diagnostics while arbitrary message text stays excluded. */
+    @Test
+    fun `client error json code is logged without leaking body text`() {
+        val warnings = mutableListOf<String>()
+        val recordingLogger = object : UploaderLogger {
+            override fun d(message: String) = Unit
+            override fun w(message: String) {
+                warnings += message
+            }
+            override fun e(message: String, throwable: Throwable?) = Unit
+        }
+        withRawHttpServer(
+            responses = listOf(
+                RawResponse(
+                    status = HTTP_FORBIDDEN,
+                    body = """{"code":"scope_mismatch","message":"secret-host-detail"}"""
+                )
+            ),
+            createUploader = { endpoint -> HttpApmUploader(endpoint = endpoint, logger = recordingLogger) }
+        ) { uploader, _ ->
+            assertFalse(uploader.uploadBatch(listOf(event("forbidden"))))
+        }
+
+        val logged = warnings.single()
+        assertTrue(logged.contains("HTTP 403"))
+        assertTrue(logged.contains("code=scope_mismatch"))
+        assertFalse(logged.contains("secret-host-detail"))
+    }
+
     /** Huge Retry-After seconds saturate instead of overflowing into an immediate retry. */
     @Test
     fun `retry after seconds overflow saturates`() {
@@ -643,8 +677,11 @@ class HttpApmUploaderTest {
                                 append("Connection: close\r\n\r\n")
                             }
                             socket.getOutputStream().let { output ->
-                                output.write(head.toByteArray(Charsets.ISO_8859_1))
-                                output.write(bodyBytes)
+                                val headBytes = head.toByteArray(Charsets.ISO_8859_1)
+                                val combined = ByteArray(headBytes.size + bodyBytes.size)
+                                System.arraycopy(headBytes, 0, combined, 0, headBytes.size)
+                                System.arraycopy(bodyBytes, 0, combined, headBytes.size, bodyBytes.size)
+                                output.write(combined)
                                 output.flush()
                             }
                         }
@@ -752,6 +789,9 @@ class HttpApmUploaderTest {
 
         /** HTTP 200 OK。 */
         private const val HTTP_OK = 200
+
+        /** HTTP 403 Forbidden. */
+        private const val HTTP_FORBIDDEN = 403
 
         /** HTTP 429 Too Many Requests。 */
         private const val HTTP_RATE_LIMITED = 429

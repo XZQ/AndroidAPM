@@ -11,6 +11,8 @@ internal class AnrDetectionSession {
     val anrDetected = AtomicBoolean(false)
     /** Main-thread acknowledgment of this session's latest tick. */
     val tick = AtomicBoolean(false)
+    /** SIGQUIT 确认专用 tick；与 watchdog 的 [tick] 分离，避免互相清除对方观测到的响应。 */
+    val sigquitConfirmTick = AtomicBoolean(false)
     /** First observed blockage in this run. */
     val blockedSinceMs = AtomicLong(0L)
     /** Last delivered/deduplicated detection time in this run. */

@@ -1,6 +1,6 @@
 # Android APM 项目文档
 
-> 文档同步：2026-11-26｜27 个构建单元｜169 个主源码文件（164 Kotlin + 4 C + 1 proto）｜131 个测试/benchmark 文件
+> 文档同步：2026-12-04｜27 个构建单元｜170 个主源码文件（165 Kotlin + 4 C + 1 proto）｜131 个测试/benchmark 文件
 
 ## 一、项目结论
 
@@ -58,7 +58,7 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 | root Gradle subproject | 25 |
 | included build | 2：`apm-plugin`、`build-logic` |
 | 总构建单元 | 27 |
-| 主源码 | 169：164 Kotlin + 4 C + 1 proto |
+| 主源码 | 170：165 Kotlin + 4 C + 1 proto |
 | 测试/benchmark 源文件 | 131（Gradle 的 `src/test` 与 `src/androidTest`，另有 5 个 Python 测试文件） |
 | Kotlin | 2.2.21 |
 | AGP | 9.5.2 |
@@ -146,7 +146,7 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 
 `ApmClock` 明确区分两类时间：collector event timestamp、持久化 lease/age、文件 mtime 和 HTTP-date 使用 Unix epoch；延迟、超时、冷却、去重、限流、聚合、采样窗口使用单调时钟并对负 duration 归零。FPS 以相邻回调形成的实际 interval 数除以真实单调耗时，再按当前 refresh rate 封顶，同时上报 `windowDurationMs`；回调数不再被误当成完整帧区间数。
 
-队列同时受 2048 条与默认 8 MiB 估算保留内存约束。调用线程基于已经冻结的标量/map 快照执行保守 O(n) 大小估算，不做 durable 序列化；producer 准入只做非等待 `tryLock` + `offer`。默认在总队列达到 75% 后，已占总容量 50% 的同一来源模块不能继续写入 NORMAL/LOW，给其他模块预留压力槽位。HIGH/CRITICAL 绕过该隔离门禁；满载时可在同一个 admission lock 内移除足够数量的最旧低优先级事件，使条数和字节两个维度都满足，同级保持先到先得。竞争、单事件超预算或无可用低优 victim 时立即丢弃并按准确 reason 计入自监控，业务线程不等待 worker 或其他 producer。模块占用和 `queuedBytes` 都随 offer/drain/淘汰在同一有界队列上维护，不序列化 payload。
+队列同时受 2048 条与默认 8 MiB 估算保留内存约束。调用线程基于已经冻结的标量/map 快照执行保守 O(n) 大小估算，不做 durable 序列化；worker 的 `releaseQueueOccupancy` 通过原子 `queuedBytes` 与 `ConcurrentHashMap<String, AtomicInteger>`（键数上限 128）无锁释放占用，producer 准入使用无等待 `tryLock` 快路径与最高 250 us 的微秒有界等待，仅在持续竞争时以 `DISPATCHER_ADMISSION_BUSY` 丢弃，既消除 worker 唤醒引起的空队列误丢包，又保护宿主线程不被长阻塞。默认在总队列达到 75% 后，已占总容量 50% 的同一来源模块不能继续写入 NORMAL/LOW，给其他模块预留压力槽位。HIGH/CRITICAL 绕过该隔离门禁；满载时可在同一个 admission lock 内移除足够数量的最旧低优先级事件，使条数和字节两个维度都满足，同级保持先到先得。单事件超预算或无可用低优 victim 时立即丢弃并按准确 reason 计入自监控，业务线程不等待 worker。模块占用和 `queuedBytes` 在 offer 前先占位、offer/淘汰/drain 后释放，不序列化 payload。
 
 worker 单轮 drain 最多 32 条：
 
@@ -237,7 +237,7 @@ SDK 自诊断与普通 APM 事件是两个故障域：`ApmLogger` 继续输出 L
 | `initialCollectionConsent` | `UNSPECIFIED` | strict 必须显式 `GRANTED`；`DENIED` 总是拒绝 |
 | `serializationFormat` | `LINE_PROTOCOL` | compatibility 保留 legacy；strict built-in HTTP 要求 `PROTOBUF_ENVELOPE_V3` |
 | V3 occurrence | 无 | strict built-in HTTP 由三参数 `Apm.init` 提供完整 release/build/variant/installation snapshot；自动 Provider 不支持 |
-| `resourceContext` | 空 | fixed service/version/environment/anonymous installation；strict V2 必填 |
+| `resourceContext` | 空 | fixed service/version/environment/anonymous installation；strict built-in HTTP（V3）必填 |
 | `maxUploadBatchBytes` | 1048576 | V2 gzip 前 envelope 预算；绝对上限 4 MiB，实际编码拆批 |
 | `storageType` | `SQLITE` | durable outbox |
 | `maxEventPayloadBytes` | 262144 | 单事件 durable payload 软上限，超限单独拒绝 |
@@ -282,7 +282,7 @@ Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件�
 
 ## 十二、测试策略
 
-131 个测试/benchmark 文件（989 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 56 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
+131 个测试/benchmark 文件（1002 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 56 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/无锁占用释放与有界并发准入回归/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、4xx 安全 JSON 错误码提取、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口与缺失 `libxhook.so` 预期降级、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
 
 测试通过不能代替以下验证：
 
@@ -320,6 +320,7 @@ Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件�
 - `docs/AndroidAPM_第一性原理SDK评审_2026-07-21.md`：其他 AI 初始评审的源码闭环复核；按证据等级区分客户端架构、短时真机、长稳/OEM 和端到端产品准入，不作为生产验收证书
 - `docs/APM_Review_2026-07-08.md`：历史评审与当前处置状态
 - `docs/APM_Optimization_2026-07-08.md`：历史优化建议与落地状态
+- `docs/REVIEW_2026_10_13.md`：以 `46e770e` 为起点的深度审查与 16 项修复计划及完成状态
 - `docs/architecture/generated-diagrams/`：由当前架构同步生成的 SVG/PNG
 - `docs/APM_对比报告.docx`、`docs/APM_框架对比报告.docx`：可分发报告产物
 - 历史原始附件已移除；当前事实来源为源码和维护中的 Markdown 文档

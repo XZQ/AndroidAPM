@@ -41,6 +41,10 @@ object NativeCrashMonitor {
     /** 最近一次 tombstone 检查时间。 */
     private var lastCheckElapsedTime: Long = 0L
 
+    /** 已上报 tombstone 的 `name:lastModified` 标识，避免同一文件被重复上报。 */
+    @Volatile
+    private var lastReportedTombstoneKey = ""
+
     // --- 常量 ---
     /** 模块名。 */
     private const val MODULE = "crash"
@@ -77,6 +81,17 @@ object NativeCrashMonitor {
 
     /** Tombstone 检查间隔：60 秒。 */
     private const val TOMBSTONE_CHECK_INTERVAL_MS = 60_000L
+
+    /**
+     * 接受的 tombstone 修改时间回溯窗口。
+     *
+     * 已知边界：`/data/tombstones` 是系统级目录且不含本进程归属过滤，窗口放宽会引入其他进程
+     * 的崩溃，因此这里保持与检查间隔同量级；崩溃后超过该窗口才重启的场景不会被回退扫描捕获。
+     */
+    private const val TOMBSTONE_LOOKBACK_MS = 60_000L
+
+    /** 单次读取 tombstone 前缀的字符块大小。 */
+    private const val TOMBSTONE_READ_CHUNK_CHARS = 1024
 
     // 信号常量
     private const val SIGNAL_SIGABRT = 6
@@ -156,7 +171,9 @@ object NativeCrashMonitor {
      */
     @JvmStatic
     fun logNativeCrashSignal(signal: Int, threadName: String = "", backtrace: String = "", faultAddr: String = "") {
-        Apm.emit(
+        // JNI 回调返回后立即恢复处理器并重抛信号，进程随即终止；
+        // 必须同步落盘，异步入队的事件会在 worker 落盘前随进程一起丢失。
+        Apm.emitCriticalSync(
             module = MODULE,
             name = EVENT_NATIVE_CRASH,
             kind = ApmEventKind.ALERT,
@@ -216,15 +233,41 @@ object NativeCrashMonitor {
                 ?: return
 
             // 检查是否是上次之后的新 crash
-            val oldestAcceptedModifiedAt = ApmClock.wallTimeMillis() - TOMBSTONE_CHECK_INTERVAL_MS
-            if (recentFile.lastModified() > oldestAcceptedModifiedAt) {
-                val content = recentFile.readText().take(MAX_BACKTRACE_LENGTH)
+            val oldestAcceptedModifiedAt = ApmClock.wallTimeMillis() - TOMBSTONE_LOOKBACK_MS
+            val tombstoneKey = "${recentFile.name}:${recentFile.lastModified()}"
+            if (recentFile.lastModified() > oldestAcceptedModifiedAt && tombstoneKey != lastReportedTombstoneKey) {
+                // 只读取有界前缀：tombstone 可达数 MiB，不能整文件读入调用线程。
+                val content = readBoundedPrefix(recentFile, MAX_BACKTRACE_LENGTH)
+                lastReportedTombstoneKey = tombstoneKey
                 parseAndReportTombstone(content)
             }
         } catch (e: Exception) {
             // tombstone 解析失败不影响主流程；仅记录异常类型，不携带可能含路径的消息内容
             logger?.w("Tombstone scan failed: ${e.javaClass.name}")
         }
+    }
+
+    /**
+     * 读取文件开头的有界字符前缀，避免把整个 tombstone 读入内存。
+     *
+     * @param file 目标文件
+     * @param maxChars 最多读取的字符数
+     * @return 文件前缀内容；文件为空时返回空串
+     */
+    private fun readBoundedPrefix(file: File, maxChars: Int): String {
+        val buffer = CharArray(TOMBSTONE_READ_CHUNK_CHARS)
+        val builder = StringBuilder()
+        file.bufferedReader().use { reader ->
+            while (builder.length < maxChars) {
+                val toRead = minOf(buffer.size, maxChars - builder.length)
+                val count = reader.read(buffer, 0, toRead)
+                if (count <= 0) {
+                    break
+                }
+                builder.append(buffer, 0, count)
+            }
+        }
+        return builder.toString()
     }
 
     /**

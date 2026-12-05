@@ -106,6 +106,9 @@ typedef int (*xhook_refresh_t)(int async);
 /** xhook_ignore function pointer type. */
 typedef int (*xhook_ignore_t)(const char *path_regex, const char *symbol);
 
+/** xhook_unregister 函数指针类型；旧版 xhook 可能不提供，按可选符号解析。 */
+typedef int (*xhook_unregister_t)(const char *path_regex, const char *symbol);
+
 /** xhook 共享库句柄。 */
 static void *s_xhook_handle = NULL;
 
@@ -118,6 +121,9 @@ static xhook_refresh_t s_xhook_refresh = NULL;
 /** Dynamically resolved xhook_ignore. */
 static xhook_ignore_t s_xhook_ignore = NULL;
 
+/** 可选的 xhook_unregister，用于部分注册失败时回滚；缺失时降级为不回滚。 */
+static xhook_unregister_t s_xhook_unregister = NULL;
+
 /* ======================== IO 会话跟踪 ======================== */
 
 /**
@@ -129,10 +135,12 @@ typedef struct {
     char path[MAX_PATH_LENGTH];
     /** 打开时间（纳秒）。 */
     long long open_time_ns;
-    /** 是否已使用（有效数据）。 */
-    int in_use;
+    /** 是否已使用（有效数据）；原子访问让无会话 fd 的快路径无需全局锁。 */
+    atomic_int in_use;
     /** Monotonic session generation protecting fd reuse races. */
-    unsigned long generation;
+    atomic_ulong generation;
+    /** 本 generation 是否已校验 fd 仍为常规文件；每个会话只付一次 fstat 开销。 */
+    atomic_int validated;
 } io_session_t;
 
 /**
@@ -267,8 +275,9 @@ static void init_io_sessions(void) {
     int i;
     pthread_mutex_lock(&s_sessions_mutex);
     for (i = 0; i < MAX_IO_SESSIONS; i++) {
-        s_io_sessions[i].in_use = 0;
-        s_io_sessions[i].generation = 0;
+        atomic_store(&s_io_sessions[i].in_use, 0);
+        atomic_store(&s_io_sessions[i].generation, 0);
+        atomic_store(&s_io_sessions[i].validated, 0);
     }
     pthread_mutex_unlock(&s_sessions_mutex);
 }
@@ -404,17 +413,38 @@ static int is_valid_fd(int fd) {
 }
 
 /**
+ * 向 Java 层抛出指定类型的异常。
+ *
+ * @param env JNIEnv 指针
+ * @param class_name JNI 内部类名
+ * @param message 异常消息
+ */
+static void throw_java_exception(JNIEnv *env, const char *class_name, const char *message) {
+    jclass exception_class = (*env)->FindClass(env, class_name);
+    if (exception_class != NULL) {
+        (*env)->ThrowNew(env, exception_class, message);
+        (*env)->DeleteLocalRef(env, exception_class);
+    }
+}
+
+/**
  * 向 Java 层抛出 IllegalStateException。
  *
  * @param env JNIEnv 指针
  * @param message 异常消息
  */
 static void throw_illegal_state(JNIEnv *env, const char *message) {
-    jclass exception_class = (*env)->FindClass(env, "java/lang/IllegalStateException");
-    if (exception_class != NULL) {
-        (*env)->ThrowNew(env, exception_class, message);
-        (*env)->DeleteLocalRef(env, exception_class);
-    }
+    throw_java_exception(env, "java/lang/IllegalStateException", message);
+}
+
+/**
+ * 向 Java 层抛出 UnsatisfiedLinkError，表示可选原生依赖未打包时预期降级到 Java 代理。
+ *
+ * @param env JNIEnv 指针
+ * @param message 异常消息
+ */
+static void throw_unsatisfied_link(JNIEnv *env, const char *message) {
+    throw_java_exception(env, "java/lang/UnsatisfiedLinkError", message);
 }
 
 /**
@@ -432,6 +462,7 @@ static int resolve_xhook_symbols(void) {
     s_xhook_register = (xhook_register_t)dlsym(RTLD_DEFAULT, "xhook_register");
     s_xhook_refresh = (xhook_refresh_t)dlsym(RTLD_DEFAULT, "xhook_refresh");
     s_xhook_ignore = (xhook_ignore_t)dlsym(RTLD_DEFAULT, "xhook_ignore");
+    s_xhook_unregister = (xhook_unregister_t)dlsym(RTLD_DEFAULT, "xhook_unregister");
     if (s_xhook_register != NULL && s_xhook_refresh != NULL && s_xhook_ignore != NULL) {
         return 1;
     }
@@ -445,6 +476,7 @@ static int resolve_xhook_symbols(void) {
     s_xhook_register = (xhook_register_t)dlsym(s_xhook_handle, "xhook_register");
     s_xhook_refresh = (xhook_refresh_t)dlsym(s_xhook_handle, "xhook_refresh");
     s_xhook_ignore = (xhook_ignore_t)dlsym(s_xhook_handle, "xhook_ignore");
+    s_xhook_unregister = (xhook_unregister_t)dlsym(s_xhook_handle, "xhook_unregister");
     if (s_xhook_register == NULL || s_xhook_refresh == NULL || s_xhook_ignore == NULL) {
         LOG_W("xhook symbols not found");
         dlclose(s_xhook_handle);
@@ -452,10 +484,40 @@ static int resolve_xhook_symbols(void) {
         s_xhook_register = NULL;
         s_xhook_refresh = NULL;
         s_xhook_ignore = NULL;
+        s_xhook_unregister = NULL;
         return 0;
     }
 
     return 1;
+}
+
+/**
+ * 回滚本次已成功注册的 hook。
+ *
+ * 部分注册失败时若保留已注册项，宿主后续自行调用 xhook_refresh 会激活半套 hook，
+ * 而 s_hooks_installed 仍为 0，SDK 侧既不上报也不知情。旧版 xhook 无 unregister 时跳过。
+ */
+static void rollback_registered_hooks(void) {
+    if (s_xhook_unregister == NULL) {
+        return;
+    }
+    if (s_orig_open != NULL) {
+        s_xhook_unregister(XHOOK_TARGET_REGEX, "open");
+    }
+    if (s_orig_openat != NULL) {
+        s_xhook_unregister(XHOOK_TARGET_REGEX, "openat");
+    }
+    if (s_orig_read != NULL) {
+        s_xhook_unregister(XHOOK_TARGET_REGEX, "read");
+    }
+    if (s_orig_write != NULL) {
+        s_xhook_unregister(XHOOK_TARGET_REGEX, "write");
+    }
+    if (s_orig_close != NULL) {
+        s_xhook_unregister(XHOOK_TARGET_REGEX, "close");
+    }
+    /* 同步刷新使注销生效，恢复被替换的 PLT 项。 */
+    s_xhook_refresh(XHOOK_REFRESH_SYNC);
 }
 
 /**
@@ -554,8 +616,9 @@ int hooked_open(const char *pathname, int flags, ...) {
         io_session_t *session = &s_io_sessions[fd];
         copy_path_for_session(pathname, session->path);
         session->open_time_ns = start_ns;
-        session->in_use = 1;
-        session->generation = next_session_generation_locked();
+        atomic_store(&session->in_use, 1);
+        atomic_store(&session->generation, next_session_generation_locked());
+        atomic_store(&session->validated, 0);
         pthread_mutex_unlock(&s_sessions_mutex);
     }
 
@@ -587,12 +650,37 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
         io_session_t *session = &s_io_sessions[fd];
         copy_path_for_session(pathname, session->path);
         session->open_time_ns = start_ns;
-        session->in_use = 1;
-        session->generation = next_session_generation_locked();
+        atomic_store(&session->in_use, 1);
+        atomic_store(&session->generation, next_session_generation_locked());
+        atomic_store(&session->validated, 0);
         pthread_mutex_unlock(&s_sessions_mutex);
     }
 
     return fd;
+}
+
+/**
+ * 校验会话 fd 仍是常规文件（调用方持有会话锁）。
+ *
+ * bionic 内部 close（如 fclose 直接走 syscall）可能绕过 PLT hook 留下陈旧会话；
+ * 该 fd 随后被 socket/管道复用时不应再按文件 IO 上报。每个 generation 只校验一次。
+ *
+ * @param fd 目标文件描述符
+ * @param session 对应会话
+ * @return 1 表示仍是常规文件可上报；0 表示会话已失效并被清理
+ */
+static int session_fd_is_regular_locked(int fd, io_session_t *session) {
+    if (atomic_load(&session->validated)) {
+        return 1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        atomic_store(&session->in_use, 0);
+        atomic_store(&session->generation, 0);
+        return 0;
+    }
+    atomic_store(&session->validated, 1);
+    return 1;
 }
 
 /**
@@ -603,18 +691,18 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
     int record = should_record_io();
     unsigned long generation = 0;
     if (record && is_valid_fd(fd)) {
-        pthread_mutex_lock(&s_sessions_mutex);
-        if (s_io_sessions[fd].in_use) {
-            generation = s_io_sessions[fd].generation;
+        /* 无锁快路径：socket/管道/标准流与 hook 安装前已打开的 fd 没有会话，
+           原子读取避免每次 read/write 都争用全局会话锁。 */
+        if (atomic_load(&s_io_sessions[fd].in_use)) {
+            generation = atomic_load(&s_io_sessions[fd].generation);
         }
-        pthread_mutex_unlock(&s_sessions_mutex);
     }
     long long start_ns = record ? get_time_ns() : 0;
 
     /* 调用原始 read 函数 */
     ssize_t result = s_orig_read(fd, buf, count);
 
-    if (record && result > 0 && is_valid_fd(fd)) {
+    if (record && result > 0 && generation != 0 && is_valid_fd(fd)) {
         long long end_ns = get_time_ns();
         long long duration_ms = ns_to_ms(end_ns - start_ns);
         char path[MAX_PATH_LENGTH] = "";
@@ -624,7 +712,8 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
         int session_matches = 0;
         pthread_mutex_lock(&s_sessions_mutex);
         io_session_t *session = &s_io_sessions[fd];
-        if (generation != 0 && session->in_use && session->generation == generation) {
+        if (atomic_load(&session->in_use) && atomic_load(&session->generation) == generation &&
+            session_fd_is_regular_locked(fd, session)) {
             strncpy(path, session->path, MAX_PATH_LENGTH - 1);
             path[MAX_PATH_LENGTH - 1] = '\0';
             session_matches = 1;
@@ -652,18 +741,18 @@ ssize_t hooked_write(int fd, const void *buf, size_t count) {
     int record = should_record_io();
     unsigned long generation = 0;
     if (record && is_valid_fd(fd)) {
-        pthread_mutex_lock(&s_sessions_mutex);
-        if (s_io_sessions[fd].in_use) {
-            generation = s_io_sessions[fd].generation;
+        /* 无锁快路径：socket/管道/标准流与 hook 安装前已打开的 fd 没有会话，
+           原子读取避免每次 read/write 都争用全局会话锁。 */
+        if (atomic_load(&s_io_sessions[fd].in_use)) {
+            generation = atomic_load(&s_io_sessions[fd].generation);
         }
-        pthread_mutex_unlock(&s_sessions_mutex);
     }
     long long start_ns = record ? get_time_ns() : 0;
 
     /* 调用原始 write 函数 */
     ssize_t result = s_orig_write(fd, buf, count);
 
-    if (record && result > 0 && is_valid_fd(fd)) {
+    if (record && result > 0 && generation != 0 && is_valid_fd(fd)) {
         long long end_ns = get_time_ns();
         long long duration_ms = ns_to_ms(end_ns - start_ns);
         char path[MAX_PATH_LENGTH] = "";
@@ -671,7 +760,8 @@ ssize_t hooked_write(int fd, const void *buf, size_t count) {
         int session_matches = 0;
         pthread_mutex_lock(&s_sessions_mutex);
         io_session_t *session = &s_io_sessions[fd];
-        if (generation != 0 && session->in_use && session->generation == generation) {
+        if (atomic_load(&session->in_use) && atomic_load(&session->generation) == generation &&
+            session_fd_is_regular_locked(fd, session)) {
             strncpy(path, session->path, MAX_PATH_LENGTH - 1);
             path[MAX_PATH_LENGTH - 1] = '\0';
             session_matches = 1;
@@ -702,13 +792,10 @@ int hooked_close(int fd) {
 
     unsigned long generation = 0;
     if (record && is_valid_fd(fd)) {
-        pthread_mutex_lock(&s_sessions_mutex);
-        io_session_t *session = &s_io_sessions[fd];
-        if (session->in_use) {
-            generation = session->generation;
+        if (atomic_load(&s_io_sessions[fd].in_use)) {
+            generation = atomic_load(&s_io_sessions[fd].generation);
             had_session = 1;
         }
-        pthread_mutex_unlock(&s_sessions_mutex);
     }
 
     /* 调用原始 close 函数 */
@@ -717,9 +804,11 @@ int hooked_close(int fd) {
     /* Clear only the generation closed by this call; close lifetime is not syscall latency. */
     if (record && result == 0 && had_session) {
         pthread_mutex_lock(&s_sessions_mutex);
-        if (s_io_sessions[fd].in_use && s_io_sessions[fd].generation == generation) {
-            s_io_sessions[fd].in_use = 0;
-            s_io_sessions[fd].generation = 0;
+        if (atomic_load(&s_io_sessions[fd].in_use) &&
+            atomic_load(&s_io_sessions[fd].generation) == generation) {
+            atomic_store(&s_io_sessions[fd].in_use, 0);
+            atomic_store(&s_io_sessions[fd].generation, 0);
+            atomic_store(&s_io_sessions[fd].validated, 0);
         }
         pthread_mutex_unlock(&s_sessions_mutex);
     }
@@ -807,7 +896,8 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     LOG_D("Installing IO hooks via xhook...");
 
     if (!resolve_xhook_symbols()) {
-        throw_illegal_state(env, "libxhook.so is not available; falling back to Java IO proxy");
+        /* Host apps without optional libxhook.so follow the expected UnsatisfiedLinkError fallback. */
+        throw_unsatisfied_link(env, "libxhook.so is not available; falling back to Java IO proxy");
         return;
     }
 
@@ -874,6 +964,7 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     }
 
     if (failures > 0) {
+        rollback_registered_hooks();
         throw_illegal_state(env, "xhook registration failed; falling back to Java IO proxy");
         return;
     }
@@ -881,6 +972,7 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     /* xhook matches caller ELF pathnames, not libc itself; exclude both hook engines. */
     if (s_xhook_ignore(XHOOK_SELF_REGEX, NULL) != 0 ||
         s_xhook_ignore(XHOOK_LIBRARY_REGEX, NULL) != 0) {
+        rollback_registered_hooks();
         throw_illegal_state(env, "xhook self-ignore registration failed; falling back to Java IO proxy");
         return;
     }
@@ -889,6 +981,7 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     ret = s_xhook_refresh(XHOOK_REFRESH_SYNC);
     if (ret != 0) {
         LOG_E("xhook_refresh failed, ret=%d", ret);
+        rollback_registered_hooks();
         throw_illegal_state(env, "xhook_refresh failed; falling back to Java IO proxy");
     } else {
         atomic_store(&s_hooks_installed, 1);

@@ -165,6 +165,28 @@ class SdkSelfMonitorTest {
         assertEquals(8_192L, report.queueBytes)
     }
 
+    /** Outbox depth and dispatcher backlog are independent dimensions and never overwrite each other. */
+    @Test
+    fun `outbox depth does not overwrite dispatcher backlog`() {
+        val monitor = SdkSelfMonitor()
+        monitor.updateQueuePressure(7, 1_024L)
+        monitor.updateQueueSize(500)
+        val report = monitor.generateReport()
+        assertEquals(7, report.queueSize)
+        assertEquals(500, report.outboxQueueSize)
+        assertEquals(500, report.toCoreHealthFields()["outboxQueueSize"])
+    }
+
+    /** A runtime without a durable outbox reports unknown depth rather than a fabricated zero. */
+    @Test
+    fun `outbox depth stays unknown without a persistent worker`() {
+        val monitor = SdkSelfMonitor()
+        monitor.updateQueuePressure(3, 64L)
+        val report = monitor.generateReport()
+        assertNull(report.outboxQueueSize)
+        assertFalse(report.toCoreHealthFields().containsKey("outboxQueueSize"))
+    }
+
     /** Dispatcher stage histograms expose bounded interval tail evidence and reset coherently. */
     @Test
     fun `dispatcher stage latency report includes average p95 upper bound and max`() {
@@ -232,8 +254,8 @@ class SdkSelfMonitorTest {
             maxUploadLatencyMs = 800L
         )
         val event = report.toApmEvent()
-        assertEquals("sdk_self_monitor", event.module)
-        assertEquals("sdk_health_report", event.name)
+        assertEquals("core", event.module)
+        assertEquals("sdk_health", event.name)
         assertEquals(ApmPriority.HIGH, event.priority)
         assertNotNull(event.fields["emitCount"])
         assertNotNull(event.fields["dropCount"])
