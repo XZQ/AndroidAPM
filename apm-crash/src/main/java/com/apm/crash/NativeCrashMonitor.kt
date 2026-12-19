@@ -70,9 +70,6 @@ object NativeCrashMonitor {
     /** 字段：fault addr。 */
     private const val FIELD_FAULT_ADDR = "faultAddr"
 
-    /** 字段：进程名。 */
-    private const val FIELD_PROCESS_NAME = "processName"
-
     /** 调用栈最大长度。 */
     private const val MAX_BACKTRACE_LENGTH = 4000
 

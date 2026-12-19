@@ -1,6 +1,6 @@
 # apm-slow-method 与 apm-plugin
 
-> 同步日期：2026-12-04｜运行时模块：`slow_method`
+> 同步日期：2026-12-19｜运行时模块：`slow_method`
 
 ## 三条观测路径
 
@@ -12,7 +12,7 @@
 
 ### Stack sampling
 
-慢消息阻塞达到阈值（或极端线程调度延迟下在 `Finished` 兜底确认）后，`StackSamplingProfiler` 在 measurement-priority daemon `HandlerThread` 中按 10ms 间隔、5s 窗口采样主线程 stack，过滤系统框架及 `com.apm.slowmethod.*` 自身包装帧后统计 top 10 热点方法；采样停止仅取消采样自身任务，不误删同线程上的合并看门狗。
+慢消息阻塞达到阈值（或极端线程调度延迟下在 `Finished` 兜底确认）后，`StackSamplingProfiler` 在 measurement-priority daemon `HandlerThread` 中按 10ms 间隔、5s 窗口采样主线程 stack，过滤系统框架及 `com.apm.slowmethod.*` 自身包装帧后统计 top 10 热点方法；采样停止仅取消采样自身任务，不误删同线程上的合并看门狗。结果回调在 profiler 监视器之外调用：回调内经 `Apm.emit` 执行的宿主业务上下文代码不会阻塞主线程 `Finished` 路径的 `startSampling()`。
 
 ### ASM instrumentation
 

@@ -2,6 +2,19 @@
 
 > 精简索引：只保留每个时间点的结论与影响，逐项证据、命令输出和真机原始数据在链接文档中。README 只描述当前事实；实际状态以源码与 `python tools/verify_ci.py` 为准。
 
+## 2026-12-19
+
+- **第二轮全仓审查：正确性/一致性/低效/冗余修复（公开 ABI 零变化）**。逐文件通读全部 25 个模块主源码、4 个 C/JNI 文件、构建脚本、Python 门禁与架构文档后修复：
+  - **R8/混淆**：`consumer-rules.pro` 对 `NativeIoHook.onNativeIoEvent` 的 keep 规则原写为 `public static`，而 Kotlin `@JvmStatic private` companion 回调在字节码中是 `private static`，规则不命中；R8 会在压缩宿主中移除该唯一 JNI 入口，`JNI_OnLoad` 失败后 native IO hook 静默降级为 Java 代理。规则改为不限定可见性。
+  - **损坏/误用即失败**：`ProcessModuleFilter.filterModulesForProcess` 的 `@Deprecated(replaceWith)` 引用了作用域内不存在的 `moduleName` 且参数顺序错误，IDE 一键替换会产出不可编译代码；改为 `allModules.filter { shouldRunInCurrentProcess(it, processName, strategy, customMapping) }`。`RetryingApmUploader` 构造时快速失败校验 `batchSize >= 1`、`flushIntervalMs >= 0`：负 poll 超时此前会让唯一 worker 以 `IllegalArgumentException` 静默死亡，整条内存队列停止上传。
+  - **锁与归因**：`StackSamplingProfiler.stopSampling` 把 `onSamplingComplete` 回调移到监视器之外，回调内经 `Apm.emit` 执行的宿主业务上下文代码不再可能阻塞主线程 `Finished` 路径的 `startSampling()`；`ProcessEventCoordinator.writeEventSyncWithResult` 在同意撤回后按 `CONSENT_REVOKED` 归因（与异步 `writeEvent` 同一口径），仅模块未启动时才回落到 `IPC_HANDOFF_FAILURE`；`IoModule.nativeIoHook` 加 `@Volatile`，`onStop` 清空对宿主线程可见。
+  - **重复契约收敛**：strict init 的 `hasStrictOccurrenceIdentity()` 改为直接复用 `ProtobufSerializer.validateOccurrence`（两者规则逐条等价，此前靠手工同步）；native frame 上限收敛为 apm-model 单一 `MAX_OCCURRENCE_NATIVE_FRAMES`（codec 与 wire 校验共用）；`DiagnosticArchiveExporter` manifest 的 SDK 版本改为引用 `ApmWireProtocol.SDK_VERSION`；`tools/verify_release_candidate.py` 新增 `verify_source_version_consistency`，构建与 `--verify-only` 都先核对根 `build.gradle.kts`、`apm-plugin/build.gradle.kts` 与 wire 常量三处版本声明与候选版本一致（新增 4 个 Python 测试，release verifier 共 15 项）。
+  - **冗余移除**：`LaunchModule.isStopped`（只自翻转、无任何读取效果）与 `activityStoppedTime`（只写不读）；`NativeCrashMonitor.FIELD_PROCESS_NAME`（未使用）；`OtelEventBridge.export` 中误导性的空 FILE 分支（FILE 事件本就只走统一 LogRecord 路径）；`HprofDumper` 每次调用的 `Regex` 编译改为预编译；`apm_io_jni.c` 头注释（close 已不计算会话耗时）与 `JNI_OnUnload` 漏重置的 `s_xhook_unregister`。
+  - **约束遵守**：`ApmSpan.setError`/`timeout` 经 `setAttribute` 写入，不再绕过 `TraceConfig.maxAttributes`；`MemoryConfig` 9 个默认值常量补齐 KDoc（全仓扫描仅此一处缺失）。
+  - **KDoc 与代码相悖（12 处）**：`TraceConfig.maxSpanDurationMs`（不会自动结束 Span，只在 `end` 时打标记）；`LaunchConfig.enableFirstFrameTracking`（Choreographer/Handler 近似，非 `OnFrameRenderedListener`，且依赖冷启动开启）；`AnrConfig.anrSevereThresholdMs`（上报 ERROR，不存在 SEVERE 级别）；`OtelConfig.exportMetrics`（仅 Gauge）；`BatteryConfig` 类与 `enableWakeLockHook`（SDK 不代理 PowerManager/SystemService，均为宿主回调）；`NetworkRequestStats.statusCode`（默认 0，-1 才是传输失败）与 `ApmEventListener.STATUS_CODE_UNKNOWN`；`NumericStats.fromSortedSamples`（内部排序）；`ApmBatchEnvelopeSerializer.eventContributionBytes`（`b2-`/`b3-`）；`EventDbHelper` 三条 ALTER 注释（schema v3 非 v2）；`NativeHeapStats`（Debug API 下 total* 为瞬时值而非累计量）。
+  - **文档对齐代码**：`AGENTS.md` 与 `04_apm-crash.md` 的 tombstone 描述（每文件最多 4,000 字符、按 1,024 字符分块，`tombstone_crash` 走普通 `Apm.emit`，仅 JNI `native_crash` 走 `emitCriticalSync`，指纹为 `name:lastModified`）；`01_apm-core.md`/`02`/`09`/`10` 补充本轮行为说明。
+- **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-19 条目。
+
 ## 2026-12-04
 
 - **全仓审查：正确性/一致性/低效/冗余修复（公开 ABI 仅 4 处新增，零破坏）**。逐模块核对后修复：

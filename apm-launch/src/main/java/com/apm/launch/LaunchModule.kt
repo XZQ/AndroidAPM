@@ -76,10 +76,6 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
     private var firstFrameRendered: Boolean = false
 
     // --- 热启动状态 ---
-    /** 上一次所有 Activity 都进入 stopped 的时间点。 */
-    private var activityStoppedTime: Long = 0L
-    /** 当前是否处于 stopped 状态。 */
-    private var isStopped: Boolean = false
     /** 当前正在运行的 Activity 计数。 */
     private var startedActivityCount: Int = 0
 
@@ -123,9 +119,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             // 热/温启动状态属于会话：旧会话停止后不再观察 Activity stop 事件，
             // 若计数不清零，re-init 后计数永远无法归零，热/温启动检测将永久失效。
             // 冷启动状态（firstActivityCreated 等）是进程级语义，刻意不重置。
+            // 热/温启动判定全部由 relaunchTracker 持有，这里只需重置其会话状态。
             startedActivityCount = 0
-            isStopped = false
-            activityStoppedTime = 0L
             relaunchTracker.reset()
             apmContext?.application?.registerActivityLifecycleCallbacks(this)
         }
@@ -306,13 +301,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             return
         }
         startedActivityCount++
-        val now = SystemClock.elapsedRealtime()
-        relaunchTracker.onActivityStarted(now)
-
-        // 热启动/温启动判定：之前处于 stopped 状态，且这是第一个重新 start 的。
-        if (isStopped && startedActivityCount == 1) {
-            isStopped = false
-        }
+        // 热启动/温启动的判定与计时由 tracker 在恢复路径的第一个 start 启动。
+        relaunchTracker.onActivityStarted(SystemClock.elapsedRealtime())
     }
 
     /**
@@ -326,9 +316,7 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         startedActivityCount--
         if (startedActivityCount <= 0) {
             startedActivityCount = 0
-            isStopped = true
-            activityStoppedTime = SystemClock.elapsedRealtime()
-            relaunchTracker.onAllActivitiesStopped(activityStoppedTime)
+            relaunchTracker.onAllActivitiesStopped(SystemClock.elapsedRealtime())
         }
     }
 

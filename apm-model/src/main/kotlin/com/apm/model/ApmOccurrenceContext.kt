@@ -1,6 +1,12 @@
 package com.apm.model
 
 /**
+ * Per-event native-frame bound shared by durable encoding and V3 wire validation; strict runtime
+ * initialization reuses the wire validator, so all three contracts read this single value.
+ */
+internal const val MAX_OCCURRENCE_NATIVE_FRAMES = 256
+
+/**
  * Immutable application/build identity captured when an event occurs.
  *
  * This snapshot belongs to the durable event. It must not be reconstructed from the process that

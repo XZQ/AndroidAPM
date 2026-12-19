@@ -5,6 +5,7 @@ import com.apm.core.throttle.GrayReleaseController
 import com.apm.core.diagnostics.DiagnosticsConfig
 import com.apm.model.ApmResourceContext
 import com.apm.model.ApmOccurrenceContext
+import com.apm.model.ProtobufSerializer
 import com.apm.model.SerializationFormat
 import com.apm.uploader.ApmUploader
 import com.apm.uploader.HttpHeaderProvider
@@ -295,31 +296,15 @@ private fun ApmResourceContext.hasStrictResourceIdentity(): Boolean {
 
 /** Returns whether the per-event identity is complete and safe to freeze into durable rows. */
 private fun ApmOccurrenceContext.hasStrictOccurrenceIdentity(): Boolean {
-    if (!serviceVersion.isStrictResourceValue() ||
-        !versionCode.isCanonicalVersionCode() ||
-        !appBuild.isStrictResourceValue() ||
-        !variant.isStrictResourceValue() ||
-        !installationId.isStrictResourceValue() ||
-        nativeFrames.size > MAX_OCCURRENCE_NATIVE_FRAMES
-    ) {
-        return false
+    // The public wire validator is the single source of truth for the identity rules (bounded,
+    // trimmed values, canonical versionCode, non-negative module-relative addresses, frame bound);
+    // duplicating them here previously required every bound to be kept in sync by hand.
+    return try {
+        ProtobufSerializer.validateOccurrence(this)
+        true
+    } catch (_: IllegalArgumentException) {
+        false
     }
-    return nativeFrames.all { frame ->
-        val loadBias = frame.loadBias
-        frame.abi.isStrictResourceValue() &&
-            frame.moduleBuildId.isStrictResourceValue() &&
-            frame.moduleName.isStrictResourceValue() &&
-            frame.moduleRelativePc >= 0L &&
-            (loadBias == null || loadBias >= 0L)
-    }
-}
-
-/** Returns whether versionCode is canonical unsigned decimal text within the identity bound. */
-private fun String.isCanonicalVersionCode(): Boolean {
-    // 必须与 wire 契约（ProtobufSerializer.validateOccurrence）一致，仅接受 ASCII 0-9。
-    // Char::isDigit 会放行 Unicode 数字（如阿拉伯-印度数字），使 init 通过但每个 V3 事件
-    // 在下游被拒，形成"永远无法投递"的 fail-open 配置。
-    return isStrictResourceValue() && all { it in '0'..'9' } && (length == 1 || first() != '0')
 }
 
 /** Applies the fixed resource-value bound before any protobuf allocation occurs. */
@@ -347,9 +332,6 @@ private const val STRICT_HTTPS_SCHEME = "https"
 
 /** Maximum UTF-16 characters in each strict standard resource value. */
 private const val MAX_RESOURCE_VALUE_CHARS = 256
-
-/** Maximum native frames admitted into one strict occurrence snapshot. */
-private const val MAX_OCCURRENCE_NATIVE_FRAMES = 256
 
 /** Minimum strict request budget: 64 KiB. */
 private const val MIN_STRICT_BATCH_BYTES = 64 * 1024

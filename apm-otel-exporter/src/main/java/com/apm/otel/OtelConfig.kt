@@ -18,7 +18,7 @@ data class OtelConfig(
     val resourceAttributes: Map<String, String> = emptyMap(),
     /** 是否导出 Span 事件（ALERT 类型的事件映射为 OTel Span）。 */
     val exportSpans: Boolean = true,
-    /** 是否导出 Metric 事件（METRIC 类型映射为 OTel Gauge/Histogram）。 */
+    /** 是否导出 Metric 事件（METRIC 类型映射为 OTel Gauge 数据点，不产生 Histogram）。 */
     val exportMetrics: Boolean = true,
     /** 是否导出 Log 事件（所有事件映射为 OTel LogRecord）。 */
     val exportLogs: Boolean = true

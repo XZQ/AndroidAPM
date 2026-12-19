@@ -24,7 +24,7 @@ data class AnrConfig(
     val enableAnrClassification: Boolean = true,
     /** ANR 去重窗口（毫秒），同一堆栈在此时间内不重复上报。 */
     val anrDeduplicationWindowMs: Long = DEFAULT_DEDUPLICATION_WINDOW_MS,
-    /** ANR 严重告警阈值（毫秒），超过此值上报 SEVERE 级别。 */
+    /** ANR 严重告警阈值（毫秒），阻塞时长达到此值的事件以 ERROR 级别上报，否则为 WARN。 */
     val anrSevereThresholdMs: Long = DEFAULT_ANR_SEVERE_MS,
     /** 主线程堆栈采样次数（用于原因分类分析）。 */
     val stackSampleCount: Int = DEFAULT_STACK_SAMPLE_COUNT,

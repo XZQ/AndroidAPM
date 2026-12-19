@@ -278,7 +278,7 @@ object ApmBatchEnvelopeSerializer {
      * Returns the exact envelope bytes attributed to one already-encoded event: the repeated-field
      * tag, its length varint, and the event bytes themselves.
      *
-     * All other envelope components (schema varint, SDK strings, the constant-length `b2-` +
+     * All other envelope components (schema varint, SDK strings, the constant-length `b2-`/`b3-` +
      * 32-hex batchId, the single sentAt varint, and the fixed resource message) have constant
      * encoded size within one [serialize] call, so [serializeWithinBudget] can anchor them with a
      * one-event probe and then sum these contributions to know each candidate envelope's exact

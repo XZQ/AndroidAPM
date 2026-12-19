@@ -384,8 +384,12 @@ class ProcessEventCoordinator internal constructor(
         val lifecycleRead = lifecycleLock.readLock()
         lifecycleRead.lock()
         try {
+            // 与异步 writeEvent 路径同一口径：撤回后的拒绝归因为 CONSENT_REVOKED，而非泛化的交接失败。
             if (!started || consentRevoked) {
-                return IpcWriteResult(false, SdkDropReason.IPC_HANDOFF_FAILURE)
+                return IpcWriteResult(
+                    false,
+                    if (consentRevoked) SdkDropReason.CONSENT_REVOKED else SdkDropReason.IPC_HANDOFF_FAILURE
+                )
             }
             // Serialize against consent cleanup so every completed file is deleted before return.
             return try {
@@ -654,7 +658,7 @@ class ProcessEventCoordinator internal constructor(
                 }
                 val event = try {
                     // Decode the complete event so no fields are lost across processes.
-                    parseLineProtocol(line)
+                    decodeIpcLine(line)
                 } catch (e: Exception) {
                     // 单行解析失败跳过该行，但记入自监控（可能是编码不兼容）
                     Apm.recordInternalError(ERROR_TAG_IPC_PARSE_LINE, e)
@@ -690,10 +694,10 @@ class ProcessEventCoordinator internal constructor(
     /**
      * Decodes one Base64-wrapped durable event payload.
      *
-     * @param line line protocol 格式的行
-     * @return 解析后的 ApmEvent，解析失败返回 null
+     * @param line single Base64 IPC line produced by [encodePayload]
+     * @return 解析后的 ApmEvent，解析失败时由调用方按坏行隔离
      */
-    private fun parseLineProtocol(line: String): ApmEvent? {
+    private fun decodeIpcLine(line: String): ApmEvent {
         val payload = decodePayload(line)
         require(payload.size <= effectiveMaxEventPayloadBytes) {
             "IPC event payload exceeds byte budget"

@@ -72,6 +72,18 @@ DYNAMIC_VERSION_PATTERN = re.compile(
     r"(?:\+|latest|release|snapshot|[\[\]\(\),])",
     re.IGNORECASE,
 )
+GRADLE_VERSION_PATTERN = re.compile(r'^version\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+WIRE_SDK_VERSION_PATTERN = re.compile(r'const val SDK_VERSION(?::\s*String)?\s*=\s*"([^"]+)"')
+# Every hand-maintained copy of the published version; a bump that misses one of these
+# ships POMs, wire headers, or diagnostic manifests that disagree with each other.
+VERSION_SOURCES = (
+    ("build.gradle.kts", GRADLE_VERSION_PATTERN),
+    ("apm-plugin/build.gradle.kts", GRADLE_VERSION_PATTERN),
+    (
+        "apm-model/src/main/kotlin/com/apm/model/ApmWireProtocol.kt",
+        WIRE_SDK_VERSION_PATTERN,
+    ),
+)
 
 
 class ReleaseCandidateError(RuntimeError):
@@ -133,6 +145,29 @@ def expected_coordinates(version: str) -> tuple[Coordinate, ...]:
             module_metadata=False,
         ),
     )
+
+
+def verify_source_version_consistency(version: str) -> None:
+    """Fail closed when Gradle, included plugin, and wire SDK version declarations drift."""
+    for relative, pattern in VERSION_SOURCES:
+        path = REPOSITORY_ROOT / relative
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise ReleaseCandidateError(
+                f"{relative}: cannot read version source: {error}"
+            ) from error
+        declared = pattern.findall(text)
+        if len(declared) != 1:
+            raise ReleaseCandidateError(
+                f"{relative}: expected exactly one version declaration, found {declared}"
+            )
+        if declared[0] != version:
+            raise ReleaseCandidateError(
+                f"{relative}: declares version {declared[0]!r}, "
+                f"but the release candidate is {version!r}"
+            )
+    print(f"[release] source version consistency passed: {version}", flush=True)
 
 
 def sha256(path: Path) -> str:
@@ -859,6 +894,8 @@ def main() -> int:
     """Execute the release-candidate gate."""
     arguments = parse_arguments()
     try:
+        # POM coordinates alone cannot reveal a wire header or plugin version that was not bumped.
+        verify_source_version_consistency(arguments.version)
         if arguments.verify_only:
             evidence = validate_repository(
                 arguments.repository,

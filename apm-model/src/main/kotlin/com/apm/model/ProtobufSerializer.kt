@@ -183,7 +183,7 @@ object ProtobufSerializer {
         require(occurrence.versionCode.length == 1 || occurrence.versionCode.first() != '0') {
             "Schema V3 versionCode must use canonical unsigned decimal text"
         }
-        require(occurrence.nativeFrames.size <= MAX_NATIVE_FRAMES) {
+        require(occurrence.nativeFrames.size <= MAX_OCCURRENCE_NATIVE_FRAMES) {
             "Schema V3 occurrence exceeds the native-frame limit"
         }
         for (frame in occurrence.nativeFrames) {
@@ -328,7 +328,4 @@ object ProtobufSerializer {
 
     /** Public protocol identity bound shared with the collector. */
     private const val MAX_IDENTITY_CHARS = 256
-
-    /** Per-event native frame bound preventing unreviewed allocation growth. */
-    private const val MAX_NATIVE_FRAMES = 256
 }

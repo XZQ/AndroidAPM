@@ -263,7 +263,7 @@ internal class HprofDumper(
 
     /** 替换文件名中的非字母数字字符，防止文件名非法。 */
     private fun String.replaceNonAlpha(): String =
-        replace(Regex(NON_ALPHA_PATTERN), REPLACEMENT_CHAR)
+        replace(NON_ALPHA_REGEX, REPLACEMENT_CHAR)
 
     /** 关闭 dump 工作线程。 */
     fun shutdown() {
@@ -306,8 +306,10 @@ internal class HprofDumper(
         private const val STRIPPED_SUFFIX = "_stripped.hprof"
         /** dump 事件名。 */
         private const val EVENT_HPROF_DUMP = "hprof_dump"
-        /** 文件名非法字符正则。 */
+        /** 文件名非法字符正则（预编译；dump 频率低但规则固定）。 */
         private const val NON_ALPHA_PATTERN = "[^a-zA-Z0-9_.-]"
+        /** 预编译的文件名清洗正则，避免每次 dump 重复编译。 */
+        private val NON_ALPHA_REGEX = Regex(NON_ALPHA_PATTERN)
         /** 替换字符。 */
         private const val REPLACEMENT_CHAR = "_"
         /** 默认保留文件数。 */

@@ -2,10 +2,10 @@
  * apm-io JNI 层：通过 PLT Hook 拦截 libc 的 IO 操作。
  *
  * 拦截目标函数：
- * - open/openat → 记录文件打开
+ * - open/openat → 记录文件打开，建立 fd 会话
  * - read → 记录读取字节数和耗时
  * - write → 记录写入字节数和耗时
- * - close → 记录文件关闭，计算会话耗时
+ * - close → 按本次 close 的 generation 清理会话（close 本身不计入 syscall 耗时，也不回调 Java）
  *
  * 使用 xhook/bhook 库进行 PLT Hook。
  * 编译依赖：libxhook.a 或 libbhook.a
@@ -1048,6 +1048,7 @@ JNIEXPORT void JNI_OnUnload(JavaVM *vm, void *reserved) {
     s_xhook_register = NULL;
     s_xhook_refresh = NULL;
     s_xhook_ignore = NULL;
+    s_xhook_unregister = NULL;
     if (s_xhook_handle != NULL) {
         dlclose(s_xhook_handle);
         s_xhook_handle = NULL;

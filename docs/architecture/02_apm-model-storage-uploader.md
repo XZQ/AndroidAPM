@@ -1,6 +1,6 @@
 # apm-model / apm-storage / apm-uploader 架构
 
-> 同步日期：2026-12-04
+> 同步日期：2026-12-19
 
 ## 1. 分层关系
 
@@ -61,7 +61,7 @@ model 定义契约，storage 定义本地 ownership hand-off，uploader 定义�
 - 每个 Map 最大 4096 项
 - BigInteger/BigDecimal decimal text 最大 4096 字符，先检查再进入大数 parser
 - enum 未知值回退默认；解码侧枚举名查找使用预建的 name→value map，不再逐次克隆枚举数组
-- version 3 每个 field 带类型 tag，原样恢复 null、String、Boolean、Byte、Short、Int、Long、Float、Double、Char、BigInteger、BigDecimal；version 4 在 eventId 后 append occurrence/native frame snapshot
+- version 3 每个 field 带类型 tag，原样恢复 null、String、Boolean、Byte、Short、Int、Long、Float、Double、Char、BigInteger、BigDecimal；version 4 在 eventId 后 append occurrence/native frame snapshot，native frame 上限 256 由 apm-model 的单一 `MAX_OCCURRENCE_NATIVE_FRAMES` 常量提供，durable codec、V3 wire 校验与 strict init 校验共用同一来源
 - codec 直接调用的兼容行为仍把 arbitrary object 通过 `toString()` 降级成 bounded String；正常 SDK 管线已在入口将未知对象替换为 `[unsupported]`，仅有界复制可变文本后脱敏，不能绕过 privacy 再转换明文
 - version 1/2 的 field 值按历史契约读取为 String；version 2 起保存 eventId，version 1 迁移行由 SQLite `event_id` 回填；version 3 typed 行继续可读且 occurrence 保持缺失
 - 未知 version-3 type tag 使单个损坏 payload 解码失败，由 storage 隔离坏行，不猜测长度或类型
@@ -233,7 +233,7 @@ claimPending(owner, lease)
 - `PriorityBlockingQueue`
 - queued/in-flight/delayed retry 共用 500 条生命周期容量；出队不会提前释放槽位
 - 满时仅允许更高优先级事件淘汰 queued/delayed 的低优先级事件，不淘汰正在执行的 delegate
-- drain batch，delegate 为 Batch 时一批调用
+- drain batch，delegate 为 Batch 时一批调用；构造时快速失败校验 `batchSize >= 1`、`flushIntervalMs >= 0`，否则负 poll 超时会让唯一 worker 以 `IllegalArgumentException` 静默死亡
 - 失败批次由独立 scheduled executor 延迟重入队列；scheduler 不调用 delegate，所有实际上传由唯一 worker 串行执行
 - worker 与 scheduler 由同一模块内命名 factory 创建，显式 daemon / `Thread.MIN_PRIORITY`
 - 不使用 `Thread.sleep`

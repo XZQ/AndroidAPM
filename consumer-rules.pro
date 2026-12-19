@@ -13,8 +13,10 @@
 -keep class com.apm.crash.NativeCrashMonitor {
     public static void logNativeCrashSignal(int, java.lang.String, java.lang.String, java.lang.String);
 }
+# The Kotlin companion callback compiles to a private static method, so this rule must not
+# require `public`; otherwise R8 strips the only JNI-resolved entry point in minified hosts.
 -keep class com.apm.io.NativeIoHook {
-    public static void onNativeIoEvent(java.lang.String, java.lang.String, long, long, boolean);
+    static void onNativeIoEvent(java.lang.String, java.lang.String, long, long, boolean);
 }
 
 # Optional integrations are compileOnly and provided by host apps when enabled.

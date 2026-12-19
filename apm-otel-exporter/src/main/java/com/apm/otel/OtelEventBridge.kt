@@ -44,7 +44,7 @@ class OtelEventBridge(private val config: OtelConfig) {
         val metrics = mutableListOf<Map<String, Any?>>()
         val logs = mutableListOf<Map<String, Any?>>()
 
-        // 按类型路由
+        // 按类型路由；FILE 事件没有独立信号映射，仅走下方统一的 LogRecord 路径
         when (event.kind) {
             ApmEventKind.ALERT -> {
                 // ALERT 事件 → Span
@@ -58,9 +58,7 @@ class OtelEventBridge(private val config: OtelConfig) {
                     metrics.addAll(OtelMetricExporter.toMetricData(event).map(::withResource))
                 }
             }
-            ApmEventKind.FILE -> {
-                // FILE 事件 → Log（带文件路径属性）
-            }
+            ApmEventKind.FILE -> Unit
         }
 
         // 所有事件可选导出为 Log

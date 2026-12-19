@@ -23,10 +23,30 @@ from verify_release_candidate import (
     safe_clean,
     validate_repository,
     validate_signature_set,
+    verify_source_version_consistency,
 )
 
 
 CLASS_21 = b"\xca\xfe\xba\xbe\x00\x00\x00\x41"
+
+ROOT_BUILD_SCRIPT = 'group = "com.apm"\nversion = "1.2.3"\n'
+PLUGIN_BUILD_SCRIPT = 'group = "com.apm"\nversion = "1.2.3"\n'
+WIRE_PROTOCOL_SOURCE = 'object ApmWireProtocol {\n    const val SDK_VERSION: String = "1.2.3"\n}\n'
+
+
+def write_version_sources(root: Path, *, wire_version: str = "1.2.3") -> None:
+    """Materialize every hand-maintained version declaration under a fake repository root."""
+    (root / "build.gradle.kts").write_text(ROOT_BUILD_SCRIPT, encoding="utf-8")
+    (root / "apm-plugin").mkdir()
+    (root / "apm-plugin" / "build.gradle.kts").write_text(PLUGIN_BUILD_SCRIPT, encoding="utf-8")
+    wire = root / "apm-model" / "src" / "main" / "kotlin" / "com" / "apm" / "model"
+    wire.mkdir(parents=True)
+    (
+        wire / "ApmWireProtocol.kt"
+    ).write_text(
+        WIRE_PROTOCOL_SOURCE.replace('"1.2.3"', f'"{wire_version}"'),
+        encoding="utf-8",
+    )
 
 
 def pom_xml(
@@ -311,6 +331,49 @@ class ReleaseCandidateEnvironmentTest(unittest.TestCase):
                     mock.patch.dict("os.environ", {}, clear=True):
                 with self.assertRaisesRegex(ReleaseCandidateError, "no SDK location"):
                     ensure_consumer_sdk_config()
+
+
+class VersionConsistencyTest(unittest.TestCase):
+    """Every hand-maintained version declaration must equal the release candidate version."""
+
+    def test_consistent_sources_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_version_sources(root)
+            with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
+                verify_source_version_consistency("1.2.3")
+
+    def test_wire_sdk_version_drift_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_version_sources(root, wire_version="1.2.2")
+            with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
+                with self.assertRaisesRegex(ReleaseCandidateError, "ApmWireProtocol.kt.*1.2.2"):
+                    verify_source_version_consistency("1.2.3")
+
+    def test_plugin_version_drift_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_version_sources(root)
+            (root / "apm-plugin" / "build.gradle.kts").write_text(
+                'group = "com.apm"\nversion = "1.2.4"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
+                with self.assertRaisesRegex(
+                    ReleaseCandidateError,
+                    r"apm-plugin/build\.gradle\.kts.*1\.2\.4",
+                ):
+                    verify_source_version_consistency("1.2.3")
+
+    def test_missing_declaration_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_version_sources(root)
+            (root / "build.gradle.kts").write_text('group = "com.apm"\n', encoding="utf-8")
+            with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
+                with self.assertRaisesRegex(ReleaseCandidateError, "exactly one version"):
+                    verify_source_version_consistency("1.2.3")
 
 
 if __name__ == "__main__":

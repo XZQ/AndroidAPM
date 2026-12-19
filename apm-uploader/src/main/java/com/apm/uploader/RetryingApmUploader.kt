@@ -139,6 +139,10 @@ class RetryingApmUploader(
     private var workerThread: Thread? = null
 
     init {
+        // 退化参数快速失败：非正 batch 使 drainTo 静默失效，负 poll 超时会让 worker 以
+        // IllegalArgumentException 死亡且无任何可见日志，整个内存队列随后停止上传。
+        require(batchSize > 0) { "batchSize must be positive" }
+        require(flushIntervalMs >= 0L) { "flushIntervalMs must be non-negative" }
         // 启动上传工作线程
         executor.execute { processLoop() }
     }

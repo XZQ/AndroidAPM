@@ -50,7 +50,7 @@ data class NumericStats(
     val sampleCount: Int
 ) {
     companion object {
-        /** 从排序后的样本列表计算统计摘要。 */
+        /** 从样本列表计算统计摘要；入参无需预排序，方法内部按值排序后再取分位数。 */
         fun fromSortedSamples(samples: List<Double>): NumericStats {
             if (samples.isEmpty()) {
                 return NumericStats(p50 = 0.0, p90 = 0.0, p99 = 0.0, min = 0.0, max = 0.0, sum = 0.0, sampleCount = 0)

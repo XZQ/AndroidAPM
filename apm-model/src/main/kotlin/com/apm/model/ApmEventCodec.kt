@@ -300,8 +300,8 @@ object ApmEventCodec {
         writeString(value.appBuild)
         writeString(value.variant)
         writeString(value.installationId)
-        require(value.nativeFrames.size <= MAX_NATIVE_FRAMES) {
-            "APM occurrence exceeds $MAX_NATIVE_FRAMES native frames"
+        require(value.nativeFrames.size <= MAX_OCCURRENCE_NATIVE_FRAMES) {
+            "APM occurrence exceeds $MAX_OCCURRENCE_NATIVE_FRAMES native frames"
         }
         writeInt(value.nativeFrames.size)
         for (frame in value.nativeFrames) {
@@ -329,7 +329,7 @@ object ApmEventCodec {
         val variant = readString()
         val installationId = readString()
         val frameCount = readInt()
-        require(frameCount in 0..MAX_NATIVE_FRAMES) {
+        require(frameCount in 0..MAX_OCCURRENCE_NATIVE_FRAMES) {
             "Invalid APM occurrence native frame count: $frameCount"
         }
         require(frameCount <= available() / MIN_NATIVE_FRAME_BYTES) {
@@ -694,9 +694,6 @@ object ApmEventCodec {
 
     /** Maximum entries accepted in each event map. */
     private const val MAX_MAP_ENTRIES = 4096
-
-    /** Maximum native frames retained in one durable event. */
-    private const val MAX_NATIVE_FRAMES = 256
 
     /** Minimum encoded bytes for one string-map key/value pair: two empty length prefixes. */
     private const val MIN_STRING_MAP_ENTRY_BYTES = 8

@@ -142,15 +142,15 @@ class EventDbHelper(
             ON events(priority DESC, timestamp ASC)
         """
 
-        /** Adds stable event identity to schema version 2. */
+        /** Adds stable event identity to schema version 3. */
         private const val SQL_ADD_EVENT_ID =
             "ALTER TABLE events ADD COLUMN event_id TEXT NOT NULL DEFAULT ''"
 
-        /** Adds nullable claim ownership to schema version 2. */
+        /** Adds nullable claim ownership to schema version 3. */
         private const val SQL_ADD_LEASE_OWNER =
             "ALTER TABLE events ADD COLUMN lease_owner TEXT"
 
-        /** Adds claim expiry to schema version 2. */
+        /** Adds claim expiry to schema version 3. */
         private const val SQL_ADD_LEASE_EXPIRY =
             "ALTER TABLE events ADD COLUMN lease_expires_at INTEGER NOT NULL DEFAULT 0"
 

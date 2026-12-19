@@ -1,6 +1,7 @@
 package com.apm.core.diagnostics
 
 import com.apm.core.ApmClock
+import com.apm.model.ApmWireProtocol
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -105,7 +106,8 @@ internal object DiagnosticArchiveExporter {
         val sessionIds = read.entries.map(DiagnosticEntry::sessionId).distinct().sorted()
         return JSONObject()
             .put(MANIFEST_FORMAT_VERSION, EXPORT_FORMAT_VERSION)
-            .put(MANIFEST_SDK_VERSION, SDK_VERSION)
+            // The wire SDK_VERSION constant is the single source of truth for the published SDK version.
+            .put(MANIFEST_SDK_VERSION, ApmWireProtocol.SDK_VERSION)
             .put(MANIFEST_EXPORTED_AT_MS, ApmClock.wallTimeMillis())
             .put(MANIFEST_PROCESS_NAMES, JSONArray(processNames))
             .put(MANIFEST_SESSION_IDS, JSONArray(sessionIds))
@@ -130,8 +132,6 @@ internal object DiagnosticArchiveExporter {
     private const val NEWLINE = "\n"
     /** Export schema version. */
     private const val EXPORT_FORMAT_VERSION = 2
-    /** Published SDK version. */
-    private const val SDK_VERSION = "0.2.0"
     /** Manifest field: format version. */
     private const val MANIFEST_FORMAT_VERSION = "formatVersion"
     /** Manifest field: SDK version. */

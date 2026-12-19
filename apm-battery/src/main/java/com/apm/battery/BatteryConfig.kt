@@ -2,7 +2,8 @@ package com.apm.battery
 
 /**
  * 电量监控模块配置。
- * 包含 SystemService Hook 和 CPU jiffies 采样配置。
+ * 包含电量下降、WakeLock/GPS/Alarm 宿主回调消费开关和 CPU jiffies 采样配置；
+ * SDK 不代理 PowerManager/AlarmManager/LocationManager，相关信号均由宿主回调上报。
  */
 data class BatteryConfig(
     /** 是否开启电量监控。 */
@@ -15,7 +16,7 @@ data class BatteryConfig(
     val checkIntervalMs: Long = DEFAULT_CHECK_INTERVAL_MS,
     /** 电量下降百分比告警阈值。 */
     val batteryDrainPercent: Int = DEFAULT_BATTERY_DRAIN_PERCENT,
-    /** 是否启用 WakeLock Hook（代理 PowerManager）。 */
+    /** 是否消费宿主 `onWakeLockAcquired/Released` 回调；SDK 不自动拦截 PowerManager。 */
     val enableWakeLockHook: Boolean = true,
     /** 是否启用后台闹钟监控。 */
     val enableAlarmMonitor: Boolean = true,

@@ -7,7 +7,10 @@ package com.apm.trace
 data class TraceConfig(
     /** 是否启用 Trace 模块。禁用后 span 的 end 仍可安全调用，但不会执行上报。 */
     val enabled: Boolean = true,
-    /** 单个 Span 最大持续时间（毫秒），超过后自动结束并标记超时。0 表示不限制。 */
+    /**
+     * 单个 Span 最大持续时间（毫秒）。超过后再调用 `end` 时仅写入 `timeout=true` 属性，
+     * SDK 不会自动结束 Span；0 表示不限制。
+     */
     val maxSpanDurationMs: Long = 0,
     /** 是否在 Span 结束时自动上报到 APM 管线。 */
     val autoReport: Boolean = true,

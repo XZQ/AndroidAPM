@@ -10,7 +10,7 @@ data class NetworkRequestStats(
     val url: String = "",
     /** HTTP 方法。 */
     val method: String = "",
-    /** HTTP 响应状态码，-1 表示网络错误。 */
+    /** HTTP 响应状态码；默认 0 表示尚未收到响应头，-1 表示传输失败未获得 HTTP 响应。 */
     val statusCode: Int = 0,
     /** DNS 解析耗时（毫秒）。 */
     val dnsMs: Long = 0L,

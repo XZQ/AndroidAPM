@@ -124,7 +124,9 @@ object ProcessModuleFilter {
      */
     @Deprecated(
         message = "运行时按模块调用 shouldRunInCurrentProcess，本批量过滤入口没有生产调用方；计划于 0.3.0 移除。",
-        replaceWith = ReplaceWith("shouldRunInCurrentProcess(processName, moduleName, strategy, customMapping)")
+        replaceWith = ReplaceWith(
+            "allModules.filter { shouldRunInCurrentProcess(it, processName, strategy, customMapping) }",
+        )
     )
     fun filterModulesForProcess(
         processName: String,

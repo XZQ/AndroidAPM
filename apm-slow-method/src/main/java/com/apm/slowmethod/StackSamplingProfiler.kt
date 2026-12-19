@@ -117,8 +117,16 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
      * 停止栈采样并输出结果。
      * 按出现次数排序，取 Top N 热点方法。
      */
-    @Synchronized
     fun stopSampling() {
+        val (topMethods, samples) = finishSamplingLocked()
+        // 结果回调在监视器之外执行：回调会进入 Apm.emit 并可能同步调用宿主业务上下文 provider，
+        // 持锁回调会让主线程 Finished 路径的 startSampling() 被采样线程上的宿主代码阻塞。
+        onSamplingComplete?.invoke(topMethods, samples)
+    }
+
+    /** 原子地停止采样并取出 Top N 结果快照；调用方在监视器之外消费回调。 */
+    @Synchronized
+    private fun finishSamplingLocked(): Pair<List<MethodSample>, Int> {
         sampling = false
         // 仅移除采样自身任务，避免清除同 Handler 上正在运行的慢消息看门狗
         activeSamplingRunnable?.let { samplingHandler.removeCallbacks(it) }
@@ -131,9 +139,7 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
             .sortedByDescending { it.value.get() }
             .take(config.topMethodCount)
             .map { MethodSample(it.key, it.value.get()) }
-
-        // 回调结果
-        onSamplingComplete?.invoke(topMethods, sampleCount.get())
+        return topMethods to sampleCount.get()
     }
 
     /**

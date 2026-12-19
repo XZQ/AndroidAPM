@@ -252,7 +252,7 @@ class ApmEventListener(
         private const val MAX_URL_LENGTH = 500
         /** 网络错误状态码。 */
         private const val STATUS_CODE_NETWORK_ERROR = -1
-        /** 成功状态码。 */
+        /** 尚未收到响应头时的未知状态码。 */
         private const val STATUS_CODE_UNKNOWN = 0
 
         /**

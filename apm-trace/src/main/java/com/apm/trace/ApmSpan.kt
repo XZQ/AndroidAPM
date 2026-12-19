@@ -107,13 +107,14 @@ class ApmSpan internal constructor(
 
     /**
      * 设置 Span 状态为错误。
+     * 错误描述作为普通属性写入，同样受 [TraceConfig.maxAttributes] 上限约束。
      *
      * @param errorMessage 错误描述
      * @return this，支持链式调用
      */
     fun setError(errorMessage: String): ApmSpan {
         status = SpanStatus.ERROR
-        attributes["error"] = errorMessage
+        setAttribute(ATTRIBUTE_ERROR, errorMessage)
         return this
     }
 
@@ -158,9 +159,9 @@ class ApmSpan internal constructor(
         endTimestampMs = ApmClock.wallTimeMillis()
         endElapsedMs = ApmClock.monotonicTimeMillis()
 
-        // 超时检查
+        // 超时检查；超时标记同样经 setAttribute 写入，遵守属性上限
         if (maxSpanTimeout > 0 && endElapsedMs > maxSpanTimeout) {
-            attributes["timeout"] = "true"
+            setAttribute(ATTRIBUTE_TIMEOUT, ATTRIBUTE_TIMEOUT_VALUE)
         }
 
         // 自动上报到 APM 管线
@@ -217,3 +218,12 @@ enum class SpanStatus {
     /** 错误状态。 */
     ERROR
 }
+
+/** 内置属性键：[ApmSpan.setError] 写入的错误描述。 */
+private const val ATTRIBUTE_ERROR = "error"
+
+/** 内置属性键：end 时超过 [TraceConfig.maxSpanDurationMs] 写入的超时标记。 */
+private const val ATTRIBUTE_TIMEOUT = "timeout"
+
+/** 超时标记的固定取值。 */
+private const val ATTRIBUTE_TIMEOUT_VALUE = "true"

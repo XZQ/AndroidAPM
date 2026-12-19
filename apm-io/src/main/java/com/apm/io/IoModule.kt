@@ -40,7 +40,8 @@ class IoModule(private val config: IoConfig = IoConfig()) : ApmModule {
     @Volatile
     private var started = false
 
-    /** 自动 Hook / Native Hook 桥接器。 */
+    /** 自动 Hook / Native Hook 桥接器；宿主线程读取与 onStop 清空跨线程可见。 */
+    @Volatile
     private var nativeIoHook: NativeIoHook? = null
 
     override fun onInitialize(context: ApmContext) {

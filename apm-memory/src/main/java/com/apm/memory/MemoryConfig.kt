@@ -55,15 +55,25 @@ data class MemoryConfig(
     /** Native Heap 分配量告警阈值（KB）。 */
     val nativeHeapWarnKb: Long = DEFAULT_NATIVE_HEAP_WARN_KB
 ) {
+    /** MemoryConfig 默认值常量。 */
     companion object {
+        /** 默认前台采样间隔：15 秒。 */
         private const val DEFAULT_FOREGROUND_INTERVAL_MS = 15_000L
+        /** 默认后台采样间隔：60 秒。 */
         private const val DEFAULT_BACKGROUND_INTERVAL_MS = 60_000L
+        /** 默认 Java Heap 使用率告警阈值：80%。 */
         private const val DEFAULT_JAVA_HEAP_WARN_RATIO = 0.80f
+        /** 默认 Java Heap 使用率危险阈值：90%。 */
         private const val DEFAULT_JAVA_HEAP_CRITICAL_RATIO = 0.90f
+        /** 默认 PSS 总量告警阈值：300 MiB（以 KB 表示）。 */
         private const val DEFAULT_TOTAL_PSS_WARN_KB = 300 * 1024
+        /** 默认设备采样率：100%。 */
         private const val DEFAULT_SAMPLE_RATE = 1.0f
+        /** 默认泄漏检查延迟：5 秒。 */
         private const val DEFAULT_LEAK_CHECK_DELAY_MS = 5_000L
+        /** 默认 dump 冷却时间：10 分钟。 */
         private const val DEFAULT_DUMP_COOLDOWN_MS = 10 * 60 * 1000L
+        /** 默认 Native Heap 分配量告警阈值：512 MiB（以 KB 表示）。 */
         private const val DEFAULT_NATIVE_HEAP_WARN_KB = 512 * 1024L
     }
 }
