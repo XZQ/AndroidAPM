@@ -36,7 +36,13 @@ android {
 
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            // Dogfood R8 with the SDK consumer rules so keep-rule drift is caught at build time;
+            // the debug build stays unminified for the device-soak control flow.
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
         getByName("debug") {
             applicationIdSuffix = ".debug"

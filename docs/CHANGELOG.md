@@ -20,6 +20,7 @@
   - **memory**：`OomMonitor` 的 Java Heap warn/critical 区间与 `native_heap_warn` 改为边沿触发（持续高于阈值只上报一次，回落重新武装；critical→warn 不补发 WARN），与系统低内存告警同一口径，不再与周期快照 `memory_alert` 叠加成逐周期重复告警；`memory_alert`/`oom_*`/`memory_leak`/`hprof_dump`/`native_heap_stats` 的 25+ 个内联字段名收敛为 `MemoryFields` 单一常量来源；`native_heap_stats` 新增瞬时值规范键 `nativeAllocatedBytes`/`nativeFreeBytes`，旧 `nativeTotalAllocBytes`/`nativeTotalFreeBytes` 作为同值别名登记 0.3.0 移除；移除 `MemorySampler` 中 minSdk 24 下不可达的两处 `SDK_INT >= M` 守卫。新增 3 个单元测试。
   - **thread monitor**：`blocked_thread` 的 `threadInfo` 改为按线程数均分 `maxStackTraceLength` 预算、边构建边截断（原来先拼接全部线程堆栈再截断，只剩第一个线程的堆栈）；格式化提取为纯函数 `formatBlockedThreads` 并新增 3 个回归。
   - **storage 遗留 API**：`PendingEventStore.readPending` / `markRetry` / `deletePending` 标记 `@Deprecated` 并登记 0.3.0 移除（它们只作为不支持租约的旧 store 的 `claimPending`/`acknowledgeClaim`/`failClaim` 默认实现兜底，运行时持久重放没有调用方）；接口默认实现、`SQLiteEventStore` 覆写与测试替身显式抑制弃用告警，公开 ABI 零变化。
+  - **样例应用与 R8 覆盖**：ingest key 从静态 `httpHeaders` 移到每次请求的 `httpHeaderProvider`（`ApmConfig` 明确要求静态头不得放长期密钥）；release 构建开启 R8（`proguard-android-optimize.txt` + 样例 `proguard-rules.pro`）作为 SDK consumer 规则的构建期 dogfood，debug 构建保持不混淆供 device-soak 使用；新增 `consumer-rules.pro` 契约测试（反射比对 JNI 回调可见性与规则限定）。实测：旧 `public static` 规则下 R8 产出的 dex 中不存在 `onNativeIoEvent`，修正后保留；压缩后的 release APK（1.2 MB）已构建但未在真机运行。
 
 ## 2026-12-04
 

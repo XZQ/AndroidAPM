@@ -44,6 +44,7 @@ import com.apm.webview.WebviewConfig
 import com.apm.webview.WebviewModule
 import com.apm.model.ApmEvent
 import com.apm.uploader.ApmUploader
+import com.apm.uploader.HttpHeaderProvider
 
 /** Application that demonstrates explicit registration of every SDK monitor. */
 class SampleApplication : Application() {
@@ -124,14 +125,18 @@ class SampleApplication : Application() {
                     debugLogging = false,
                     enablePiiSanitization = true,
                     storageType = StorageType.SQLITE,
+                    // Static headers carry only non-secret identity; the collector requires them
+                    // before parsing the body (ingest.py _required_header), missing headers fail with 400.
                     httpHeaders = mapOf(
-                        "Authorization" to "Bearer ${BuildConfig.APM_INGEST_KEY}",
-                        // The collector requires app/environment headers before it parses the
-                        // body (ingest.py _required_header); missing headers fail with 400.
                         "X-Apm-App-Id" to packageName,
                         "X-Apm-Environment" to "staging",
                         "X-Apm-App-Version" to BuildConfig.VERSION_NAME
                     ),
+                    // Short-lived credentials belong in the per-request provider, never in the
+                    // static map that ApmConfig documents as "must not hold long-lived secrets".
+                    httpHeaderProvider = HttpHeaderProvider {
+                        mapOf("Authorization" to "Bearer ${BuildConfig.APM_INGEST_KEY}")
+                    },
                     resourceContext = ApmResourceContext(
                         serviceName = packageName,
                         serviceVersion = BuildConfig.VERSION_NAME,
