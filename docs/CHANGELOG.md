@@ -16,6 +16,7 @@
 - **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-19 条目。
 - **待审项逐项处置（同日第二轮，公开 ABI 零变化）**：
   - **trace wire 字段**：`ApmSpan` 上报新增规范键 `durationMs`（与全仓 camelCase 约定一致），旧 `duration_ms` 按 append-only 规则作为同值别名保留并登记 0.3.0 移除；上报字段构造提取为可测的 `reportFields()`。`OtelSpanExporter` 派生的 trace/span ID 改为由稳定 `eventId` 的 SHA-256 派生（原来 traceId 由 module+timestamp 组合、spanId 混入 `System.nanoTime()`，同毫秒事件会合并、重复导出不稳定）。
+  - **launch**：`enableFirstFrameTracking` 不再依赖 `enableColdStart`——首帧监听在进程首个 Activity 创建路径独立注册（冷启动超过 `launchTimeoutMs` 时仍不作为基线）；`onAppOnCreateStart()` 记录的边界终于被消费：宿主同时上报 start/end 时冷启动与首帧事件新增 `phaseAppOnCreateMs`（Application.onCreate 自身耗时），缺 start 边界则省略。新增 4 个生命周期回归。
 
 ## 2026-12-04
 

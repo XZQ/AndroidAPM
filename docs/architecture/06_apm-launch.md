@@ -1,6 +1,6 @@
 # apm-launch 模块
 
-> 同步日期：2026-12-04｜模块名：`launch`
+> 同步日期：2026-12-19｜模块名：`launch`
 
 ## 目的与入口
 
@@ -12,7 +12,7 @@
 
 事件：`cold_start`, `first_frame_rendered`, `launch_bottleneck`。
 
-阶段可包含：process start、ContentProvider、Application onCreate、Activity create/resume、first frame。`onContentProviderCreateStart/End` 与 `onAppOnCreateStart/End` 不会自动插入宿主代码。
+阶段可包含：process start、ContentProvider、Application onCreate、Activity create/resume、first frame。`onContentProviderCreateStart/End` 与 `onAppOnCreateStart/End` 不会自动插入宿主代码；宿主同时上报 `onAppOnCreateStart/End` 时，冷启动与首帧事件额外携带 `phaseAppOnCreateMs`（Application.onCreate 自身耗时），缺少 start 边界则省略该字段而不是用进程基线伪造。首帧追踪独立于 `enableColdStart`：关闭冷启动事件时仍在进程首个 Activity 创建路径注册首帧监听；冷启动超过 `launchTimeoutMs` 的进程既不发冷启动事件也不作为首帧基线。
 
 ## 热/温启动
 

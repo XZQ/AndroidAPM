@@ -206,14 +206,74 @@ class LaunchLifecycleTest {
         assertEquals(FIRST_FRAME_MS, frame.fields[FIELD_FIRST_FRAME_MS])
     }
 
+    /** First-frame tracking is a process-level first-Activity concern independent of the cold-start event switch. */
+    @Test
+    fun `first frame tracking still reports when the cold start event is disabled`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader, config = LaunchConfig(enableColdStart = false))
+        module.onActivityCreated(Robolectric.buildActivity(Activity::class.java).get(), null)
+        firstFrameCallback(module).doFrame(0L)
+        module.onStop()
+        Apm.stop()
+
+        assertTrue(uploader.events.none { it.name == EVENT_COLD_START })
+        assertTrue(uploader.events.any { it.name == EVENT_FIRST_FRAME })
+    }
+
+    /** A cold start beyond the timeout is not used as a first-frame baseline either. */
+    @Test
+    fun `timed out cold start suppresses the first frame baseline`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader)
+        setProcessStart(module, SystemClock.elapsedRealtime() - LaunchConfig().launchTimeoutMs - TIMEOUT_MARGIN_MS)
+        module.onActivityCreated(Robolectric.buildActivity(Activity::class.java).get(), null)
+        assertNull(firstFrameCallbackOrNull(module))
+        module.onStop()
+        Apm.stop()
+
+        assertTrue(uploader.events.none { it.name == EVENT_COLD_START })
+        assertFalse(firstFrameRendered(module))
+    }
+
+    /** Application.onCreate duration is reported only from the two host-supplied boundaries. */
+    @Test
+    fun `app onCreate phase is reported from host boundaries`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader, phases = true)
+        module.onAppOnCreateStart()
+        SystemClock.sleep(APP_ON_CREATE_MS)
+        module.onAppOnCreateEnd()
+        module.onActivityCreated(Robolectric.buildActivity(Activity::class.java).get(), null)
+        firstFrameCallback(module).doFrame(0L)
+        module.onStop()
+        Apm.stop()
+
+        assertEquals(APP_ON_CREATE_MS, uploader.events.single { it.name == EVENT_COLD_START }.fields[FIELD_APP_ON_CREATE_MS])
+        assertEquals(APP_ON_CREATE_MS, uploader.events.single { it.name == EVENT_FIRST_FRAME }.fields[FIELD_APP_ON_CREATE_MS])
+    }
+
+    /** Without the start boundary the phase is omitted rather than fabricated from the process baseline. */
+    @Test
+    fun `app onCreate phase is omitted without a start boundary`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader, phases = true)
+        module.onAppOnCreateEnd()
+        module.onActivityCreated(Robolectric.buildActivity(Activity::class.java).get(), null)
+        module.onStop()
+        Apm.stop()
+
+        assertFalse(uploader.events.single { it.name == EVENT_COLD_START }.fields.containsKey(FIELD_APP_ON_CREATE_MS))
+    }
+
     /** Initializes a real SDK context then starts one independently controlled Launch run. */
     private fun startModule(
         uploader: RecordingUploader = RecordingUploader(),
         provider: BizContextProvider = BizContextProvider.EMPTY,
-        phases: Boolean = false
+        phases: Boolean = false,
+        config: LaunchConfig = LaunchConfig(enablePhaseTracking = phases)
     ): LaunchModule {
         val context = initRuntime(uploader, provider)
-        return LaunchModule(LaunchConfig(enablePhaseTracking = phases)).also { module ->
+        return LaunchModule(config).also { module ->
             runningModules += module
             module.onInitialize(context)
             // Robolectric does not expose kernel process-start time; inject the matching elapsed baseline.
@@ -243,11 +303,15 @@ class LaunchLifecycleTest {
     }
 
     /** Captures the actual scheduled callback without introducing a production testing API. */
-    private fun firstFrameCallback(module: LaunchModule): Choreographer.FrameCallback {
+    private fun firstFrameCallback(module: LaunchModule): Choreographer.FrameCallback =
+        requireNotNull(firstFrameCallbackOrNull(module)) { "first-frame listener was never registered" }
+
+    /** Returns the scheduled callback, or null when no first-frame listener was registered for this run. */
+    private fun firstFrameCallbackOrNull(module: LaunchModule): Choreographer.FrameCallback? {
         val sessionField = LaunchModule::class.java.getDeclaredField("currentSession").apply { isAccessible = true }
         val session = requireNotNull(sessionField.get(module))
         val callbackField = session.javaClass.getDeclaredField("frameCallback").apply { isAccessible = true }
-        return requireNotNull(callbackField.get(session)) as Choreographer.FrameCallback
+        return callbackField.get(session) as? Choreographer.FrameCallback
     }
 
     /** Reads whether a stopped callback erroneously advanced the module's first-frame state. */
@@ -326,6 +390,12 @@ class LaunchLifecycleTest {
         private const val FIELD_ACTIVITY_LIFECYCLE_MS = "phaseActivityLifecycleMs"
         /** First-frame phase duration field. */
         private const val FIELD_FIRST_FRAME_MS = "phaseFirstFrameMs"
+        /** Application.onCreate duration field. */
+        private const val FIELD_APP_ON_CREATE_MS = "phaseAppOnCreateMs"
+        /** Host-reported Application.onCreate duration. */
+        private const val APP_ON_CREATE_MS = 250L
+        /** Separates a timed-out process baseline from the configured launch timeout. */
+        private const val TIMEOUT_MARGIN_MS = 1_000L
         /** Static context fixture key. */
         private const val DEFAULT_KEY = "releaseChannel"
         /** Static context fixture value. */

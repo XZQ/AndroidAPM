@@ -18,9 +18,9 @@ data class LaunchConfig(
     /** 是否启用分阶段追踪（ContentProvider、Application、首帧渲染等）。 */
     val enablePhaseTracking: Boolean = true,
     /**
-     * 是否启用首帧渲染检测。仅在 [enableColdStart] 开启时生效：监听器在首个 Activity 的冷启动
-     * 路径注册，使用 Choreographer.FrameCallback 近似下一次 VSync（不可用时回退 Handler.post），
-     * 不能证明首帧已经提交或呈现。
+     * 是否启用首帧渲染检测。独立于 [enableColdStart]：在进程首个 Activity 的创建路径注册
+     * Choreographer.FrameCallback（不可用时回退 Handler.post）近似下一次 VSync，
+     * 不能证明首帧已经提交或呈现；冷启动超过 [launchTimeoutMs] 时不作为首帧基线。
      */
     val enableFirstFrameTracking: Boolean = true,
     /** 冷启动告警阈值（毫秒），超过此值上报 WARN 级别。 */

@@ -24,6 +24,7 @@ import com.apm.model.ApmPriority
  *   - Phase 1: processStart → attachBaseContext
  *   - Phase 2: attachBaseContext → ContentProvider.onCreate
  *   - Phase 3: ContentProvider.onCreate → Application.onCreate
+ *   - Phase 3b: Application.onCreate 自身耗时（宿主同时上报 onAppOnCreateStart/End 时输出 `phaseAppOnCreateMs`）
  *   - Phase 4: Application.onCreate → firstActivity.onCreate
  *   - Phase 5: firstActivity.onCreate → firstActivity.onResume
  *   - Phase 6: firstActivity.onResume → firstFrameRendered
@@ -185,7 +186,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
 
     /**
      * 记录 Application.onCreate 开始。
-     * 在 Application.onCreate() 入口调用。
+     * 在 Application.onCreate() 入口调用；与 [onAppOnCreateEnd] 配对后作为
+     * `phaseAppOnCreateMs`（Application.onCreate 自身耗时）进入冷启动与首帧事件。
      */
     fun onAppOnCreateStart() {
         if (!config.enablePhaseTracking) {
@@ -209,71 +211,82 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
 
     /**
      * 第一个 Activity 创建时计算冷启动耗时。
-     * 只执行一次，触发首帧渲染监听。
+     * 冷启动事件与首帧追踪都是进程级"首个 Activity"语义，只执行一次；首帧监听独立于
+     * [LaunchConfig.enableColdStart]，关闭冷启动事件时仍可通过首帧事件观察启动耗时。
      */
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         val session = activeSession() ?: return
         if (firstActivityCreated) {
             return
         }
-
-        if (config.enablePhaseTracking) {
-            // 记录 Phase 4: firstActivity.onCreate 开始
-            firstActivityOnCreateMs = SystemClock.elapsedRealtime()
-        }
-
-        if (!config.enableColdStart) {
-            return
-        }
         firstActivityCreated = true
 
         val now = SystemClock.elapsedRealtime()
-        val coldStartMs = now - processStartMs
-
-        // 超时阈值内的才算有效冷启动
-        if (coldStartMs > config.launchTimeoutMs) {
-            return
-        }
-
-        // 判断告警级别
-        val severity = when {
-            coldStartMs >= config.coldStartSevereThresholdMs -> ApmSeverity.ERROR
-            coldStartMs >= config.coldStartWarnThresholdMs -> ApmSeverity.WARN
-            else -> ApmSeverity.INFO
-        }
-
-        // 基础冷启动事件
-        val fields = mutableMapOf<String, Any>(
-            FIELD_LAUNCH_DURATION_MS to coldStartMs,
-            FIELD_FIRST_ACTIVITY to activity.javaClass.simpleName,
-            FIELD_IS_COLD_START to true,
-            FIELD_LAUNCH_TYPE to LAUNCH_TYPE_COLD,
-            FIELD_PROCESS_NAME to (apmContext?.processName.orEmpty())
-        )
-
-        // 分阶段耗时（如果有追踪数据）
         if (config.enablePhaseTracking) {
-            fields[FIELD_PHASE_APP_CREATE_MS] = if (appOnCreateEndMs > 0L) {
-                appOnCreateEndMs - processStartMs
-            } else {
-                now - processStartMs
-            }
-            fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs
-            fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount
-            fields[FIELD_PHASE_ACTIVITY_CREATE_MS] = now - (if (appOnCreateEndMs > 0L) appOnCreateEndMs else processStartMs)
+            // 记录 Phase 4: firstActivity.onCreate 开始
+            firstActivityOnCreateMs = now
         }
 
-        emitForSession(
-            session = session,
-            name = EVENT_COLD_START,
-            kind = ApmEventKind.METRIC,
-            severity = severity, priority = ApmPriority.HIGH,
-            fields = fields
-        )
+        if (config.enableColdStart) {
+            val coldStartMs = now - processStartMs
+
+            // 超时阈值内的才算有效冷启动；超时的进程启动同样不作为首帧基线
+            if (coldStartMs > config.launchTimeoutMs) {
+                return
+            }
+
+            // 判断告警级别
+            val severity = when {
+                coldStartMs >= config.coldStartSevereThresholdMs -> ApmSeverity.ERROR
+                coldStartMs >= config.coldStartWarnThresholdMs -> ApmSeverity.WARN
+                else -> ApmSeverity.INFO
+            }
+
+            // 基础冷启动事件
+            val fields = mutableMapOf<String, Any>(
+                FIELD_LAUNCH_DURATION_MS to coldStartMs,
+                FIELD_FIRST_ACTIVITY to activity.javaClass.simpleName,
+                FIELD_IS_COLD_START to true,
+                FIELD_LAUNCH_TYPE to LAUNCH_TYPE_COLD,
+                FIELD_PROCESS_NAME to (apmContext?.processName.orEmpty())
+            )
+
+            // 分阶段耗时（如果有追踪数据）
+            if (config.enablePhaseTracking) {
+                fields[FIELD_PHASE_APP_CREATE_MS] = if (appOnCreateEndMs > 0L) {
+                    appOnCreateEndMs - processStartMs
+                } else {
+                    now - processStartMs
+                }
+                putAppOnCreatePhase(fields)
+                fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs
+                fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount
+                fields[FIELD_PHASE_ACTIVITY_CREATE_MS] = now - (if (appOnCreateEndMs > 0L) appOnCreateEndMs else processStartMs)
+            }
+
+            emitForSession(
+                session = session,
+                name = EVENT_COLD_START,
+                kind = ApmEventKind.METRIC,
+                severity = severity, priority = ApmPriority.HIGH,
+                fields = fields
+            )
+        }
 
         // 注册首帧渲染监听
         if (config.enableFirstFrameTracking) {
             registerFirstFrameListener(session)
+        }
+    }
+
+    /**
+     * Adds the host-reported Application.onCreate duration when both boundaries were recorded.
+     *
+     * @param fields target event fields
+     */
+    private fun putAppOnCreatePhase(fields: MutableMap<String, Any>) {
+        if (appOnCreateStartMs > 0L && appOnCreateEndMs >= appOnCreateStartMs) {
+            fields[FIELD_PHASE_APP_ON_CREATE_MS] = appOnCreateEndMs - appOnCreateStartMs
         }
     }
 
@@ -430,6 +443,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             if (appOnCreateEndMs > 0L) {
                 fields[FIELD_PHASE_APP_CREATE_MS] = appOnCreateEndMs - processStartMs
             }
+            // Application.onCreate 自身耗时（宿主同时上报 start/end 时才有）
+            putAppOnCreatePhase(fields)
             // Phase 2: ContentProvider 耗时
             if (contentProviderTotalMs > 0L) {
                 fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs
@@ -609,6 +624,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         private const val FIELD_BACKGROUND_DURATION_MS = "backgroundDurationMs"
         /** 字段：Application 创建阶段耗时。 */
         private const val FIELD_PHASE_APP_CREATE_MS = "phaseAppCreateMs"
+        /** 字段：Application.onCreate 自身耗时（宿主同时上报 start/end 时才有）。 */
+        private const val FIELD_PHASE_APP_ON_CREATE_MS = "phaseAppOnCreateMs"
         /** 字段：ContentProvider 阶段耗时。 */
         private const val FIELD_PHASE_CONTENT_PROVIDER_MS = "phaseContentProviderMs"
         /** 字段：ContentProvider 数量。 */
