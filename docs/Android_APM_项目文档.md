@@ -319,10 +319,10 @@ Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件�
 - `docs/architecture/`：当前模块架构事实源
 - `docs/architecture/21_apm-bundle.md`：单依赖分发的依赖集合、边界与取舍
 - [变更历史](CHANGELOG.md)记录版本变化，[历史验证记录](HISTORICAL_VERIFICATION.md)保留详细验收证据。
-- `docs/AndroidAPM_第一性原理SDK评审_2026-07-21.md`：其他 AI 初始评审的源码闭环复核；按证据等级区分客户端架构、短时真机、长稳/OEM 和端到端产品准入，不作为生产验收证书
-- `docs/APM_Review_2026-07-08.md`：历史评审与当前处置状态
-- `docs/APM_Optimization_2026-07-08.md`：历史优化建议与落地状态
-- `docs/REVIEW_2026_10_13.md`：以 `46e770e` 为起点的深度审查与 16 项修复计划及完成状态
+- `docs/archive/AndroidAPM_第一性原理SDK评审_2026-07-21.md`：其他 AI 初始评审的源码闭环复核；按证据等级区分客户端架构、短时真机、长稳/OEM 和端到端产品准入，不作为生产验收证书
+- `docs/archive/APM_Review_2026-07-08.md`：历史评审与当前处置状态
+- `docs/archive/APM_Optimization_2026-07-08.md`：历史优化建议与落地状态
+- `docs/archive/REVIEW_2026_10_13.md`：以 `46e770e` 为起点的深度审查与 16 项修复计划及完成状态
 - `docs/architecture/generated-diagrams/`：由当前架构同步生成的 SVG/PNG
-- `docs/APM_对比报告.docx`、`docs/APM_框架对比报告.docx`：可分发报告产物
+- 两份 DOCX 报告（`docs/APM_对比报告.docx`、`docs/APM_框架对比报告.docx`）：由 `python docs/generate_report.py` 按需生成，自 2026-12-19 起不再入库（`.gitignore` 忽略 `docs/*.docx`，避免 1.5 MB 二进制随每次重新生成产生 diff）
 - 历史原始附件已移除；当前事实来源为源码和维护中的 Markdown 文档

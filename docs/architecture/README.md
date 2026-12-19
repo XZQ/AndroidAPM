@@ -76,10 +76,10 @@ python docs/verify_docs.py
 
 ## 历史与报告产物
 
-- `../APM_Review_2026-07-08.md`：历史评审及当前处置状态
-- `../APM_Optimization_2026-07-08.md`：历史优化建议及当前落地状态
-- `../APM_对比报告.docx`、`../APM_框架对比报告.docx`：可分发报告
-- `../generate_report.py`：两份 DOCX 的可维护生成源
+- `../archive/APM_Review_2026-07-08.md`：历史评审及当前处置状态
+- `../archive/APM_Optimization_2026-07-08.md`：历史优化建议及当前落地状态
+- `../archive/`：日期化历史评审文档归档目录
+- `../generate_report.py`：两份 DOCX 报告的可维护生成源（产物 `APM_对比报告.docx`、`APM_框架对比报告.docx` 不入库，按需生成）
 - 历史原始附件已移除；当前事实来源为源码和维护中的 Markdown 文档
 
 ## 文档规则

@@ -23,6 +23,7 @@
   - **样例应用与 R8 覆盖**：ingest key 从静态 `httpHeaders` 移到每次请求的 `httpHeaderProvider`（`ApmConfig` 明确要求静态头不得放长期密钥）；release 构建开启 R8（`proguard-android-optimize.txt` + 样例 `proguard-rules.pro`）作为 SDK consumer 规则的构建期 dogfood，debug 构建保持不混淆供 device-soak 使用；新增 `consumer-rules.pro` 契约测试（反射比对 JNI 回调可见性与规则限定）。实测：旧 `public static` 规则下 R8 产出的 dex 中不存在 `onNativeIoEvent`，修正后保留；压缩后的 release APK（1.2 MB）已构建但未在真机运行。
   - **版本单一来源**：发布版本从根 `build.gradle.kts` 与 `apm-plugin/build.gradle.kts` 两处字面量收敛到 `gradle/libs.versions.toml` 的 `apm` 条目（四个 Gradle 根共享同一 catalog），两个构建脚本改为 `libs.versions.apm.get()`；发布门禁改为核对 catalog 条目与 `ApmWireProtocol.SDK_VERSION`，`--version` 默认值也取自 catalog。发布签名/仓库配置在根与 `apm-plugin` 两个独立 Gradle 根中仍有重复（约 50 行），本轮未引入跨 included build 的 convention plugin。
   - **依赖时效**（联网核对 Maven Central / Google Maven 元数据后升级）：lifecycle-process 2.8.7→2.11.1、fragment-ktx 1.8.5→1.9.2、appcompat 1.7.0→1.8.0（三者 AAR `minCompileSdk=34`，兼容 compileSdk 36）、robolectric 4.14.1→4.18.1、gson 2.13.2→2.15.0、tink-android 1.22.0→1.24.0、asm 9.5→9.11.1；四个构建根的依赖校验和重算为 `668/392/383/310`。未升级：okhttp 4.12.1（5.5.1 为大版本且本库仅 compileOnly，宿主普遍在 4.x）、benchmark 1.5.0 / test runner 1.7.0 / BCV 0.18.2（已是最新稳定版）、Kotlin/AGP/Gradle（工具链基线）。Robolectric 4.18 首次在本 sandbox 懒加载原生 SQLite 运行时会拷贝字体目录，`AnrSessionLifecycleTest` 中 SDK 持久上传 worker 作为首个调用方被 `Apm.stop()` 的 `shutdownNow()` 打断会打坏加载器（`ClosedByInterruptException` → `UnsatisfiedLinkError`），测试改为在测试线程预加载；`StackSamplingProfilerTest` 的竞态回归原靠固定 5 ms sleep 与 20 ms 预算争抢，改为门闩触发发布，消除 Windows 睡眠粒度下的偶发失败。
+  - **文档仓库整理**：两份 DOCX 报告（约 1.5 MB 二进制，`python docs/generate_report.py` 的生成产物）不再入库——`git rm --cached` 并用 `.gitignore` 忽略 `docs/*.docx`，本地文件保留、按需重新生成；四份日期化历史评审文档（`APM_Review_2026-07-08`、`APM_Optimization_2026-07-08`、`AndroidAPM_第一性原理SDK评审_2026-07-21`、`REVIEW_2026_10_13`）移入 `docs/archive/`，项目文档、架构索引、CHANGELOG 与历史验证记录中的引用同步更新，文档链接门禁通过。
 
 ## 2026-12-04
 
@@ -72,7 +73,7 @@
 
 ## 2026-10-13
 
-- 深度审查修复 16 项：init 所有权、旧 ANR/Hprof/Launch 回调的会话隔离、WebView 宿主回调与后台线程约束、上传边界、签名配置 scope、完整 Header 脱敏、ART Hprof 流式布局、Launch 时钟等；既有 wire/codec/SQLite schema 保持不变。详见 [审查记录](REVIEW_2026_10_13.md)。
+- 深度审查修复 16 项：init 所有权、旧 ANR/Hprof/Launch 回调的会话隔离、WebView 宿主回调与后台线程约束、上传边界、签名配置 scope、完整 Header 脱敏、ART Hprof 流式布局、Launch 时钟等；既有 wire/codec/SQLite schema 保持不变。详见 [审查记录](archive/REVIEW_2026_10_13.md)。
 - 最终本地验收：119 suites / 886 tests、25 坐标候选、`sourceDirty=false`、独立 consumer 完成 ASM transformation；当轮未执行真机与 Collector E2E，也未向外发布。
 
 ## 2026-09-23

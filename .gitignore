@@ -25,6 +25,9 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 
+# Generated DOCX reports (python docs/generate_report.py regenerates them on demand)
+/docs/*.docx
+
 # NDK/CMake build cache
 .cxx/
 /.workbuddy/
