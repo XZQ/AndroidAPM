@@ -1,5 +1,6 @@
 package com.apm.anr
 
+import android.database.sqlite.SQLiteDatabase
 import com.apm.core.Apm
 import com.apm.core.ApmConfig
 import com.apm.core.diagnostics.DiagnosticsConfig
@@ -32,6 +33,11 @@ class AnrSessionLifecycleTest {
         Apm.stop()
         Apm.grantCollectionConsent()
         clearModules()
+        // Robolectric lazily loads its native SQLite runtime on the first SQLite call. Letting the
+        // SDK's daemon upload worker be that first caller means Apm.stop() -> shutdownNow() can
+        // interrupt the loader's file-channel copy (fonts directory since Robolectric 4.16),
+        // poisoning the sandbox with UnsatisfiedLinkError. Preload it on the test thread.
+        SQLiteDatabase.openOrCreateDatabase(IN_MEMORY_DATABASE, null).close()
     }
 
     /** Ensures the registered watchdog and native flags cannot leak into another test. */
@@ -114,6 +120,9 @@ class AnrSessionLifecycleTest {
     }
 
     companion object {
+        /** In-memory database used only to preload Robolectric's native SQLite runtime. */
+        private const val IN_MEMORY_DATABASE = ":memory:"
+
         /** Long enough that cancellation, rather than normal completion, releases stack sampling. */
         private const val SLOW_SAMPLE_MS = 60_000L
         /** Bounded test worker waits. */

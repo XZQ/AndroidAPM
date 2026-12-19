@@ -246,17 +246,20 @@ class StackSamplingProfilerTest {
         // 预置"抓栈进行中"：seq 已占位、stack 尚未发布（与看门狗占位后的中间态一致）
         captureRef.set(captureCtor.newInstance(activeSeq, null))
 
-        // 后台线程模拟看门狗完成抓栈后的发布 CAS（晚于 Finished 进入等待）。
+        // 后台线程模拟看门狗完成抓栈后的发布 CAS。发布时机由主线程在进入 Finished 前释放的门闩决定：
+        // 早先靠固定 sleep 争抢 20ms 等待预算，在调度抖动/Windows 睡眠粒度下会晚于预算耗尽而偶发失败。
         // AtomicReference CAS 按引用比较：必须以当前实际引用为 expect，与生产 watchdog 持有 claimed 引用一致
         val inFlightStack = "com.example.Business.blockingWork(Business.kt:42)"
+        val releasePublisher = CountDownLatch(1)
         val publisher = Thread {
-            Thread.sleep(RACE_PUBLISH_DELAY_MS)
+            releasePublisher.await(JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             val current = captureRef.get()
             assertTrue(
                 captureRef.compareAndSet(current, captureCtor.newInstance(activeSeq, inFlightStack))
             )
         }
         publisher.start()
+        releasePublisher.countDown()
         installedPrinter.println("<<<<< Finished to Handler (RaceTarget) {1}")
         publisher.join(JOIN_TIMEOUT_MS)
 
@@ -308,8 +311,5 @@ class StackSamplingProfilerTest {
 
         /** 推进采样线程虚拟时钟以触发看门狗的时长（毫秒）。 */
         private const val WATCHDOG_ADVANCE_MS = 30L
-
-        /** 竞态回归中模拟看门狗发布堆栈的延迟（毫秒），须小于 Finished 等待预算。 */
-        private const val RACE_PUBLISH_DELAY_MS = 5L
     }
 }
