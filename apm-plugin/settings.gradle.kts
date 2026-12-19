@@ -1,4 +1,6 @@
 pluginManagement {
+    // 与主构建共用仓库内的发布约定插件（com.apm.release-publish）。
+    includeBuild("../build-logic")
     repositories {
         google()
         mavenCentral()

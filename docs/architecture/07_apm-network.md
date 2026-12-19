@@ -1,6 +1,6 @@
 # apm-network 模块
 
-> 同步日期：2026-12-04｜模块名：`network`
+> 同步日期：2026-12-19｜模块名：`network`
 
 ## 目的与接入
 
@@ -61,7 +61,7 @@ OkHttp 的中间 `connectFailed` 仅表示一次 route attempt 失败，最终 `
 
 ## 依赖与线程
 
-OkHttp 为 compileOnly/API 集成依赖；模块不创建网络线程，回调运行在 OkHttp 调用线程并快速进入 report sink。最大耗时与窗口计数使用原子更新，窗口到达后只有一个并发调用者发出 aggregate。
+OkHttp 为 compileOnly/API 集成依赖，版本刻意钉在宿主可提供的最低支持线 4.12.1（2026-12-19 核对：Maven Central 最新为 5.5.1）。库只使用 4.x/5.x 共有的稳定 API（`Interceptor`、`EventListener` 阶段回调、`Response.newBuilder`、`ForwardingSource`），按最低线编译可同时兼容 4.x 与 5.x 宿主；若改为按 5.x 编译，任何 5.x 独有符号都会让 4.x 宿主在运行时 `NoSuchMethodError`，因此不随依赖刷新升级；模块不创建网络线程，回调运行在 OkHttp 调用线程并快速进入 report sink。最大耗时与窗口计数使用原子更新，窗口到达后只有一个并发调用者发出 aggregate。
 
 ## 边界
 

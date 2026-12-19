@@ -24,6 +24,8 @@ python tools/verify_release_candidate.py
 
 开发中的未提交修改可临时增加 `--allow-dirty`，但这种结果会在 manifest 中记录 `sourceDirty=true`，不能作为发布来源证明。门禁会：
 
+发布元数据、候选/外部仓库与可选 PGP 签名由 `build-logic` 的 `com.apm.release-publish` convention plugin 统一提供（根 `subprojects` 与 `apm-plugin` included build 共用），`apmRequireSigning`/`apmExternalRepositoryUrl`/`SIGNING_KEY` 的 fail-closed 校验只在插件里实现一次。
+
 1. 清理且只清理 `build/release-candidate/repository`；
 2. 将 23 个根制品及 Gradle 插件/marker 发布到独立文件仓库；
 3. fail closed 校验 25 个坐标、POM 必填元数据、固定依赖版本、Bundle/marker 依赖图、AAR/JAR/sources/Gradle metadata、ZIP 路径安全、敏感文件名和 Java 21 class file major 65；构建与 `--verify-only` 两种模式都先核对 `gradle/libs.versions.toml` 的 `apm` 版本（根构建与 `apm-plugin` 两个 Gradle 根的唯一版本来源）与 `ApmWireProtocol.SDK_VERSION` 等于候选版本（`--version`，默认取自 catalog），漏改任一处的版本提升直接失败；
