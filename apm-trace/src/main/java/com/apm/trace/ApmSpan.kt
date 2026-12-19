@@ -174,19 +174,6 @@ class ApmSpan internal constructor(
      * 将 Span 数据上报到 APM 管线。
      */
     private fun report() {
-        val fields = mutableMapOf<String, Any?>(
-            "traceId" to context.traceId,
-            "spanId" to context.spanId,
-            "duration_ms" to durationMs,
-            "status" to status.name
-        )
-        // 父 Span ID
-        context.parentSpanId?.let { fields["parentSpanId"] = it }
-        // 合并自定义属性
-        for ((key, value) in attributes) {
-            fields["attr_$key"] = value
-        }
-
         val severity = when (status) {
             SpanStatus.OK -> ApmSeverity.DEBUG
             SpanStatus.ERROR -> ApmSeverity.WARN
@@ -198,8 +185,31 @@ class ApmSpan internal constructor(
             kind = ApmEventKind.METRIC,
             severity = severity,
             priority = ApmPriority.NORMAL,
-            fields = fields
+            fields = reportFields()
         )
+    }
+
+    /**
+     * Builds the wire fields of one reported Span.
+     *
+     * `durationMs` is the canonical camelCase key shared by every other module; the legacy
+     * snake_case key stays as an append-only alias for one minor cycle (removal planned for 0.3.0).
+     */
+    internal fun reportFields(): Map<String, Any?> {
+        val fields = mutableMapOf<String, Any?>(
+            FIELD_TRACE_ID to context.traceId,
+            FIELD_SPAN_ID to context.spanId,
+            FIELD_DURATION_MS to durationMs,
+            FIELD_DURATION_MS_LEGACY to durationMs,
+            FIELD_STATUS to status.name
+        )
+        // 父 Span ID
+        context.parentSpanId?.let { fields[FIELD_PARENT_SPAN_ID] = it }
+        // 合并自定义属性
+        for ((key, value) in attributes) {
+            fields[ATTRIBUTE_PREFIX + key] = value
+        }
+        return fields
     }
 
     /** 父 Span 引用。 */
@@ -227,3 +237,24 @@ private const val ATTRIBUTE_TIMEOUT = "timeout"
 
 /** 超时标记的固定取值。 */
 private const val ATTRIBUTE_TIMEOUT_VALUE = "true"
+
+/** 字段：trace ID。 */
+private const val FIELD_TRACE_ID = "traceId"
+
+/** 字段：span ID。 */
+private const val FIELD_SPAN_ID = "spanId"
+
+/** 字段：父 span ID。 */
+private const val FIELD_PARENT_SPAN_ID = "parentSpanId"
+
+/** 字段：Span 持续时间（毫秒），与其它模块一致的 camelCase 规范键。 */
+private const val FIELD_DURATION_MS = "durationMs"
+
+/** 字段：Span 持续时间的旧 snake_case 键；已弃用，计划 0.3.0 移除。 */
+private const val FIELD_DURATION_MS_LEGACY = "duration_ms"
+
+/** 字段：Span 状态。 */
+private const val FIELD_STATUS = "status"
+
+/** 自定义属性在事件字段中的前缀。 */
+private const val ATTRIBUTE_PREFIX = "attr_"

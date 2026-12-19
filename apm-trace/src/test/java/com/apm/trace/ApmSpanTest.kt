@@ -111,6 +111,22 @@ class ApmSpanTest {
         assertTrue(span.isFinished)
     }
 
+    /** 上报字段同时携带 camelCase 规范时长键与仅作兼容保留的旧 snake_case 键，两者取值一致。 */
+    @Test
+    fun span_report_fields_carry_canonical_and_legacy_duration_keys() {
+        val parent = ApmTrace.span("parent").start()
+        val span = ApmTrace.span("child").setParent(parent).setAttribute("amount", "1").start()
+        span.end()
+
+        val fields = span.reportFields()
+        assertEquals(span.durationMs, fields["durationMs"])
+        assertEquals(span.durationMs, fields["duration_ms"])
+        assertEquals(span.context.traceId, fields["traceId"])
+        assertEquals(parent.context.spanId, fields["parentSpanId"])
+        assertEquals("1", fields["attr_amount"])
+        assertEquals("OK", fields["status"])
+    }
+
     /** 测试 disabled 配置下 span 不记录。 */
     @Test
     fun span_disabledConfig() {

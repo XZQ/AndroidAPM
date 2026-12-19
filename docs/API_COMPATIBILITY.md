@@ -1,6 +1,6 @@
 # AndroidAPM 公共 API 兼容策略
 
-> 同步日期：2026-12-04｜当前 SDK 版本：0.2.0
+> 同步日期：2026-12-19｜当前 SDK 版本：0.2.0
 
 ## 目标与范围
 
@@ -128,3 +128,13 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 | apm-slow-method | `ApmSlowMethodTracer.configureSevereThreshold(Long)` | 让 ASM 插桩路径使用模块配置的 severe 阈值；`init` 的既有 JVM 签名不变 |
 
 `ProcessSessionId` 的内部实现改为每进程固定序列号，字段均为 private，不属于 ABI。
+
+## 2026-12-19 事件字段与遗留 API 弃用
+
+事件 wire 字段遵守 append-only 规则：本轮不改名、不删除任何既有事件键，只为语义不准确的键新增规范键并把旧键登记为弃用别名（计划 0.3.0 移除，至少保留一个 minor 周期）。宿主/collector 查询应在此期间切换到规范键。
+
+**新增弃用事件字段（同一事件内与规范键并存、取值相同）**：
+
+| 模块 / 事件 | 已弃用键 | 规范键 |
+|---|---|---|
+| apm-trace / `<span name>` | `duration_ms`（snake_case，与全仓 camelCase 约定不一致） | `durationMs` |

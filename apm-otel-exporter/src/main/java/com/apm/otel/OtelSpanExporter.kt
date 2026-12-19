@@ -3,6 +3,7 @@ package com.apm.otel
 import com.apm.model.ApmEvent
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
+import java.security.MessageDigest
 
 /**
  * APM 事件 → OpenTelemetry Span 转换器。
@@ -90,20 +91,55 @@ object OtelSpanExporter {
 
     /**
      * 根据事件生成稳定的 traceId。
-     * 同一 module + timestamp 组合生成相同的 traceId。
+     * 由事件稳定 `eventId` 的 SHA-256 前 16 字节派生：重复导出同一事件得到相同 ID，
+     * 不同事件即使来自同一 module/同一毫秒也不会被合并进同一条 trace。
      */
-    private fun generateTraceId(event: ApmEvent): String {
-        val seed = "${event.module}:${event.timestamp}".hashCode().toLong()
-        val hi = seed xor (event.timestamp ushr 32)
-        val lo = event.timestamp
-        return "%016x%016x".format(hi, lo)
-    }
+    private fun generateTraceId(event: ApmEvent): String =
+        hexDigest(event.eventId, TRACE_ID_BYTES)
 
     /**
-     * 根据事件生成唯一的 spanId。
+     * 根据事件生成稳定的 spanId。
+     * 与 traceId 使用不同的域前缀，同一事件的 spanId 与 traceId 互不派生，且重复导出保持不变。
      */
-    private fun generateSpanId(event: ApmEvent): String {
-        val seed = "${event.name}:${event.timestamp}:${event.threadName}".hashCode().toLong()
-        return "%016x".format(seed xor System.nanoTime())
+    private fun generateSpanId(event: ApmEvent): String =
+        hexDigest(SPAN_ID_DOMAIN + event.eventId, SPAN_ID_BYTES)
+
+    /** Returns the lowercase hex prefix of one SHA-256 digest with the requested byte width. */
+    private fun hexDigest(input: String, bytes: Int): String {
+        val digest = MessageDigest.getInstance(SHA_256).digest(input.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(bytes * HEX_CHARS_PER_BYTE)
+        for (index in 0 until bytes) {
+            val value = digest[index].toInt() and BYTE_MASK
+            hex[index * HEX_CHARS_PER_BYTE] = HEX_DIGITS[value ushr HEX_BITS_PER_CHAR]
+            hex[index * HEX_CHARS_PER_BYTE + 1] = HEX_DIGITS[value and HEX_NIBBLE_MASK]
+        }
+        return String(hex)
     }
+
+    /** OTel trace identity width in bytes (128 bit). */
+    private const val TRACE_ID_BYTES = 16
+
+    /** OTel span identity width in bytes (64 bit). */
+    private const val SPAN_ID_BYTES = 8
+
+    /** Domain separator keeping span ids distinct from trace ids of the same event. */
+    private const val SPAN_ID_DOMAIN = "span:"
+
+    /** SHA-256 algorithm name. */
+    private const val SHA_256 = "SHA-256"
+
+    /** Lowercase hexadecimal lookup table. */
+    private const val HEX_DIGITS = "0123456789abcdef"
+
+    /** Hexadecimal characters emitted per digest byte. */
+    private const val HEX_CHARS_PER_BYTE = 2
+
+    /** Bits per hexadecimal nibble. */
+    private const val HEX_BITS_PER_CHAR = 4
+
+    /** Mask isolating one unsigned byte. */
+    private const val BYTE_MASK = 0xFF
+
+    /** Mask isolating one hexadecimal nibble. */
+    private const val HEX_NIBBLE_MASK = 0x0F
 }

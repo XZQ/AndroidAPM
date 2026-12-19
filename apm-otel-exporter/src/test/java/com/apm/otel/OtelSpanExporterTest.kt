@@ -5,6 +5,7 @@ import com.apm.model.ApmEventKind
 import com.apm.model.ApmPriority
 import com.apm.model.ApmSeverity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -67,6 +68,35 @@ class OtelSpanExporterTest {
             severity = ApmSeverity.INFO
         )
         assertNull(OtelSpanExporter.toSpanData(event))
+    }
+
+    /** 派生的 trace/span ID 由 eventId 决定：格式固定、重复导出稳定、同毫秒同模块的不同事件互不合并。 */
+    @Test
+    fun derivedIds_areStablePerEventAndDistinctAcrossEvents() {
+        val timestamp = 1_700_000_000_000L
+        val first = ApmEvent(
+            module = "crash", name = "java_crash", kind = ApmEventKind.ALERT,
+            severity = ApmSeverity.ERROR, timestamp = timestamp, eventId = "event-a"
+        )
+        val second = first.copy(eventId = "event-b")
+
+        val firstSpan = OtelSpanExporter.toSpanData(first)!!
+        val secondSpan = OtelSpanExporter.toSpanData(second)!!
+
+        val traceId = firstSpan["traceId"] as String
+        val spanId = firstSpan["spanId"] as String
+        assertEquals(32, traceId.length)
+        assertEquals(16, spanId.length)
+        assertTrue(traceId.all { it in "0123456789abcdef" })
+        assertTrue(spanId.all { it in "0123456789abcdef" })
+        // 重复导出同一事件得到相同 ID
+        assertEquals(traceId, OtelSpanExporter.toSpanData(first)!!["traceId"])
+        assertEquals(spanId, OtelSpanExporter.toSpanData(first)!!["spanId"])
+        // 同 module/同毫秒的不同事件不再被合并进同一条 trace
+        assertNotEquals(traceId, secondSpan["traceId"])
+        assertNotEquals(spanId, secondSpan["spanId"])
+        // 同一事件的 traceId 与 spanId 互不派生
+        assertNotEquals(traceId.substring(0, 16), spanId)
     }
 
     /** 测试 FILE 事件不转换为 Span。 */

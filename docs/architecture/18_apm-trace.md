@@ -46,8 +46,8 @@ val result = ApmTrace.traced("payment") { span ->
 事件 kind=METRIC，priority=NORMAL：
 
 - `traceId`, `spanId`, optional `parentSpanId`
-- `duration_ms`, `status`
-- `attr_<key>`
+- `durationMs`（规范键，与其它模块一致的 camelCase）与 `duration_ms`（旧 snake_case 别名，取值相同；已弃用，计划 0.3.0 移除，见 [API 兼容策略](../API_COMPATIBILITY.md)）
+- `status`, `attr_<key>`
 - OK -> DEBUG；ERROR -> WARN
 
 ## 默认配置

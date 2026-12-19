@@ -14,6 +14,8 @@
   - **KDoc 与代码相悖（12 处）**：`TraceConfig.maxSpanDurationMs`（不会自动结束 Span，只在 `end` 时打标记）；`LaunchConfig.enableFirstFrameTracking`（Choreographer/Handler 近似，非 `OnFrameRenderedListener`，且依赖冷启动开启）；`AnrConfig.anrSevereThresholdMs`（上报 ERROR，不存在 SEVERE 级别）；`OtelConfig.exportMetrics`（仅 Gauge）；`BatteryConfig` 类与 `enableWakeLockHook`（SDK 不代理 PowerManager/SystemService，均为宿主回调）；`NetworkRequestStats.statusCode`（默认 0，-1 才是传输失败）与 `ApmEventListener.STATUS_CODE_UNKNOWN`；`NumericStats.fromSortedSamples`（内部排序）；`ApmBatchEnvelopeSerializer.eventContributionBytes`（`b2-`/`b3-`）；`EventDbHelper` 三条 ALTER 注释（schema v3 非 v2）；`NativeHeapStats`（Debug API 下 total* 为瞬时值而非累计量）。
   - **文档对齐代码**：`AGENTS.md` 与 `04_apm-crash.md` 的 tombstone 描述（每文件最多 4,000 字符、按 1,024 字符分块，`tombstone_crash` 走普通 `Apm.emit`，仅 JNI `native_crash` 走 `emitCriticalSync`，指纹为 `name:lastModified`）；`01_apm-core.md`/`02`/`09`/`10` 补充本轮行为说明。
 - **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-19 条目。
+- **待审项逐项处置（同日第二轮，公开 ABI 零变化）**：
+  - **trace wire 字段**：`ApmSpan` 上报新增规范键 `durationMs`（与全仓 camelCase 约定一致），旧 `duration_ms` 按 append-only 规则作为同值别名保留并登记 0.3.0 移除；上报字段构造提取为可测的 `reportFields()`。`OtelSpanExporter` 派生的 trace/span ID 改为由稳定 `eventId` 的 SHA-256 派生（原来 traceId 由 module+timestamp 组合、spanId 混入 `System.nanoTime()`，同毫秒事件会合并、重复导出不稳定）。
 
 ## 2026-12-04
 
