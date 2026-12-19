@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_VERSION = "0.2.0"
+VERSION_CATALOG = Path("gradle/libs.versions.toml")
 JAVA_21_CLASS_MAJOR = 65
 MIN_COMPILE_SDK = 36
 AAR_METADATA_PATH = "META-INF/com/android/build/gradle/aar-metadata.properties"
@@ -72,13 +72,13 @@ DYNAMIC_VERSION_PATTERN = re.compile(
     r"(?:\+|latest|release|snapshot|[\[\]\(\),])",
     re.IGNORECASE,
 )
-GRADLE_VERSION_PATTERN = re.compile(r'^version\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
+CATALOG_VERSION_PATTERN = re.compile(r'^apm\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 WIRE_SDK_VERSION_PATTERN = re.compile(r'const val SDK_VERSION(?::\s*String)?\s*=\s*"([^"]+)"')
 # Every hand-maintained copy of the published version; a bump that misses one of these
-# ships POMs, wire headers, or diagnostic manifests that disagree with each other.
+# ships POMs, wire headers, or diagnostic manifests that disagree with each other. Both Gradle
+# build roots read the catalog, so the catalog entry stands in for them.
 VERSION_SOURCES = (
-    ("build.gradle.kts", GRADLE_VERSION_PATTERN),
-    ("apm-plugin/build.gradle.kts", GRADLE_VERSION_PATTERN),
+    ("gradle/libs.versions.toml", CATALOG_VERSION_PATTERN),
     (
         "apm-model/src/main/kotlin/com/apm/model/ApmWireProtocol.kt",
         WIRE_SDK_VERSION_PATTERN,
@@ -86,8 +86,30 @@ VERSION_SOURCES = (
 )
 
 
+def catalog_version() -> str:
+    """Read the published version from the shared version catalog."""
+    path = REPOSITORY_ROOT / VERSION_CATALOG
+    try:
+        declared = CATALOG_VERSION_PATTERN.findall(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as error:
+        raise ReleaseCandidateError(
+            f"{VERSION_CATALOG}: cannot read version catalog: {error}"
+        ) from error
+    if len(declared) != 1:
+        raise ReleaseCandidateError(
+            f"{VERSION_CATALOG}: expected exactly one version declaration, found {declared}"
+        )
+    return declared[0]
+
+
+
+
 class ReleaseCandidateError(RuntimeError):
     """Raised when release-candidate evidence is incomplete or inconsistent."""
+
+
+# Resolved after the error type exists so a malformed catalog surfaces as a gate failure.
+DEFAULT_VERSION = catalog_version()
 
 
 @dataclass(frozen=True, order=True)

@@ -26,7 +26,7 @@ python tools/verify_release_candidate.py
 
 1. 清理且只清理 `build/release-candidate/repository`；
 2. 将 23 个根制品及 Gradle 插件/marker 发布到独立文件仓库；
-3. fail closed 校验 25 个坐标、POM 必填元数据、固定依赖版本、Bundle/marker 依赖图、AAR/JAR/sources/Gradle metadata、ZIP 路径安全、敏感文件名和 Java 21 class file major 65；构建与 `--verify-only` 两种模式都先核对根 `build.gradle.kts`、`apm-plugin/build.gradle.kts` 与 `ApmWireProtocol.SDK_VERSION` 三处版本声明等于候选版本（`--version`，默认 `0.2.0`），漏改任一处的版本提升直接失败；
+3. fail closed 校验 25 个坐标、POM 必填元数据、固定依赖版本、Bundle/marker 依赖图、AAR/JAR/sources/Gradle metadata、ZIP 路径安全、敏感文件名和 Java 21 class file major 65；构建与 `--verify-only` 两种模式都先核对 `gradle/libs.versions.toml` 的 `apm` 版本（根构建与 `apm-plugin` 两个 Gradle 根的唯一版本来源）与 `ApmWireProtocol.SDK_VERSION` 等于候选版本（`--version`，默认取自 catalog），漏改任一处的版本提升直接失败；
 4. 生成逐文件 SHA-256 清单 `build/reports/release-candidate/release-manifest.json`；
 5. 生成包含分发坐标和 POM 直接依赖的 SPDX 2.3 SBOM `build/reports/release-candidate/release-sbom.spdx.json`；
 6. 让隔离 consumer 仅从该仓库解析 `apm-bundle` 与 `com.apm.slow-method`，再清理构建。

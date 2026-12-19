@@ -1,4 +1,7 @@
 [versions]
+# Published SDK version: the single source for every Gradle build root; the release gate checks
+# that ApmWireProtocol.SDK_VERSION (wire headers) and the candidate version agree with it.
+apm = "0.2.0"
 kotlin = "2.2.21"
 agp = "9.5.2"
 lifecycle = "2.8.7"

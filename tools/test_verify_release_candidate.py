@@ -29,16 +29,14 @@ from verify_release_candidate import (
 
 CLASS_21 = b"\xca\xfe\xba\xbe\x00\x00\x00\x41"
 
-ROOT_BUILD_SCRIPT = 'group = "com.apm"\nversion = "1.2.3"\n'
-PLUGIN_BUILD_SCRIPT = 'group = "com.apm"\nversion = "1.2.3"\n'
+VERSION_CATALOG = '[versions]\napm = "1.2.3"\nkotlin = "2.2.21"\n'
 WIRE_PROTOCOL_SOURCE = 'object ApmWireProtocol {\n    const val SDK_VERSION: String = "1.2.3"\n}\n'
 
 
 def write_version_sources(root: Path, *, wire_version: str = "1.2.3") -> None:
     """Materialize every hand-maintained version declaration under a fake repository root."""
-    (root / "build.gradle.kts").write_text(ROOT_BUILD_SCRIPT, encoding="utf-8")
-    (root / "apm-plugin").mkdir()
-    (root / "apm-plugin" / "build.gradle.kts").write_text(PLUGIN_BUILD_SCRIPT, encoding="utf-8")
+    (root / "gradle").mkdir()
+    (root / "gradle" / "libs.versions.toml").write_text(VERSION_CATALOG, encoding="utf-8")
     wire = root / "apm-model" / "src" / "main" / "kotlin" / "com" / "apm" / "model"
     wire.mkdir(parents=True)
     (
@@ -351,18 +349,18 @@ class VersionConsistencyTest(unittest.TestCase):
                 with self.assertRaisesRegex(ReleaseCandidateError, "ApmWireProtocol.kt.*1.2.2"):
                     verify_source_version_consistency("1.2.3")
 
-    def test_plugin_version_drift_fails(self) -> None:
+    def test_catalog_version_drift_fails(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write_version_sources(root)
-            (root / "apm-plugin" / "build.gradle.kts").write_text(
-                'group = "com.apm"\nversion = "1.2.4"\n',
+            (root / "gradle" / "libs.versions.toml").write_text(
+                '[versions]\napm = "1.2.4"\n',
                 encoding="utf-8",
             )
             with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
                 with self.assertRaisesRegex(
                     ReleaseCandidateError,
-                    r"apm-plugin/build\.gradle\.kts.*1\.2\.4",
+                    r"libs\.versions\.toml.*1\.2\.4",
                 ):
                     verify_source_version_consistency("1.2.3")
 
@@ -370,10 +368,20 @@ class VersionConsistencyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write_version_sources(root)
-            (root / "build.gradle.kts").write_text('group = "com.apm"\n', encoding="utf-8")
+            (root / "gradle" / "libs.versions.toml").write_text(
+                '[versions]\nkotlin = "2.2.21"\n',
+                encoding="utf-8",
+            )
             with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
-                with self.assertRaisesRegex(ReleaseCandidateError, "exactly one version"):
+                with self.assertRaisesRegex(ReleaseCandidateError, "exactly one version declaration"):
                     verify_source_version_consistency("1.2.3")
+
+    def test_default_version_comes_from_the_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_version_sources(root)
+            with mock.patch.object(verify_release_candidate, "REPOSITORY_ROOT", root):
+                self.assertEqual("1.2.3", verify_release_candidate.catalog_version())
 
 
 if __name__ == "__main__":

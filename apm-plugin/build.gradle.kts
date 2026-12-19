@@ -9,7 +9,8 @@ plugins {
 }
 
 group = "com.apm"
-version = "0.2.0"
+// Single source: ../gradle/libs.versions.toml [versions].apm, shared with the root build.
+version = libs.versions.apm.get()
 
 val projectUrl = "https://github.com/XZQ/AndroidAPM"
 val projectScmConnection = "scm:git:git://github.com/XZQ/AndroidAPM.git"

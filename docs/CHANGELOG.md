@@ -21,6 +21,7 @@
   - **thread monitor**：`blocked_thread` 的 `threadInfo` 改为按线程数均分 `maxStackTraceLength` 预算、边构建边截断（原来先拼接全部线程堆栈再截断，只剩第一个线程的堆栈）；格式化提取为纯函数 `formatBlockedThreads` 并新增 3 个回归。
   - **storage 遗留 API**：`PendingEventStore.readPending` / `markRetry` / `deletePending` 标记 `@Deprecated` 并登记 0.3.0 移除（它们只作为不支持租约的旧 store 的 `claimPending`/`acknowledgeClaim`/`failClaim` 默认实现兜底，运行时持久重放没有调用方）；接口默认实现、`SQLiteEventStore` 覆写与测试替身显式抑制弃用告警，公开 ABI 零变化。
   - **样例应用与 R8 覆盖**：ingest key 从静态 `httpHeaders` 移到每次请求的 `httpHeaderProvider`（`ApmConfig` 明确要求静态头不得放长期密钥）；release 构建开启 R8（`proguard-android-optimize.txt` + 样例 `proguard-rules.pro`）作为 SDK consumer 规则的构建期 dogfood，debug 构建保持不混淆供 device-soak 使用；新增 `consumer-rules.pro` 契约测试（反射比对 JNI 回调可见性与规则限定）。实测：旧 `public static` 规则下 R8 产出的 dex 中不存在 `onNativeIoEvent`，修正后保留；压缩后的 release APK（1.2 MB）已构建但未在真机运行。
+  - **版本单一来源**：发布版本从根 `build.gradle.kts` 与 `apm-plugin/build.gradle.kts` 两处字面量收敛到 `gradle/libs.versions.toml` 的 `apm` 条目（四个 Gradle 根共享同一 catalog），两个构建脚本改为 `libs.versions.apm.get()`；发布门禁改为核对 catalog 条目与 `ApmWireProtocol.SDK_VERSION`，`--version` 默认值也取自 catalog。发布签名/仓库配置在根与 `apm-plugin` 两个独立 Gradle 根中仍有重复（约 50 行），本轮未引入跨 included build 的 convention plugin。
 
 ## 2026-12-04
 
