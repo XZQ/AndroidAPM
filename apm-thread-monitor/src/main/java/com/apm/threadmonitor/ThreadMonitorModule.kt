@@ -234,11 +234,7 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
 
     /** 上报 BLOCKED 线程。 */
     private fun reportBlockedThreads(blockedThreads: List<Thread>) {
-        val threadInfos = blockedThreads.joinToString(LINE_SEPARATOR) { thread ->
-            val stack = thread.stackTrace.joinToString(LINE_SEPARATOR)
-                .take(config.maxStackTraceLength)
-            "${thread.name}(${thread.state}): $stack"
-        }
+        val threadInfos = formatBlockedThreads(blockedThreads, config.maxStackTraceLength)
 
         Apm.emit(
             module = MODULE_NAME,
@@ -247,7 +243,7 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
             severity = ApmSeverity.ERROR, priority = ApmPriority.LOW,
             fields = mapOf(
                 FIELD_BLOCKED_COUNT to blockedThreads.size,
-                FIELD_THREAD_INFO to threadInfos.take(config.maxStackTraceLength)
+                FIELD_THREAD_INFO to threadInfos
             )
         )
     }
@@ -313,6 +309,52 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
 
 /** 线程组枚举数组的冗余容量，吸收 activeCount 估计误差。 */
 private const val THREAD_ENUM_SLACK = 16
+
+/** 每个线程至少分得的堆栈字符预算，保证 top 帧可见；总字段仍受 maxChars 约束。 */
+private const val MIN_PER_THREAD_STACK_CHARS = 160
+
+/** BLOCKED 线程信息内的行分隔符。 */
+private const val BLOCKED_INFO_LINE_SEPARATOR = "\n"
+
+/** 线程名/状态前缀与堆栈之间的分隔符。 */
+private const val BLOCKED_INFO_HEADER_SUFFIX = "): "
+
+/**
+ * Formats blocked threads so every thread gets a share of the field budget.
+ *
+ * 原实现先把全部线程的完整堆栈拼接后再截断到 maxStackTraceLength，结果只有第一个线程的堆栈被保留。
+ * 这里按线程数均分预算、边构建边截断，并整体不超过 maxChars。
+ *
+ * @param threads blocked threads to describe
+ * @param maxChars total character budget of the threadInfo field
+ * @return bounded multi-line description; at least one thread header is always present
+ */
+internal fun formatBlockedThreads(threads: List<Thread>, maxChars: Int): String {
+    if (threads.isEmpty()) {
+        return ""
+    }
+    val budget = maxChars.coerceAtLeast(MIN_PER_THREAD_STACK_CHARS)
+    val perThreadStackChars = (budget / threads.size).coerceAtLeast(MIN_PER_THREAD_STACK_CHARS)
+    return buildString(minOf(budget, threads.size * perThreadStackChars)) {
+        for ((index, thread) in threads.withIndex()) {
+            if (index > 0) {
+                append(BLOCKED_INFO_LINE_SEPARATOR)
+            }
+            append(thread.name).append('(').append(thread.state).append(BLOCKED_INFO_HEADER_SUFFIX)
+            // 先取栈顶帧再拼接：堆栈超过单线程预算时不再为被截掉的帧分配字符串
+            val frames = ArrayList<String>(thread.stackTrace.size)
+            var remaining = perThreadStackChars
+            for (element in thread.stackTrace) {
+                if (remaining <= 0) break
+                val frame = element.toString()
+                if (frame.length > remaining) break
+                frames += frame
+                remaining -= frame.length + BLOCKED_INFO_LINE_SEPARATOR.length
+            }
+            append(frames.joinToString(BLOCKED_INFO_LINE_SEPARATOR))
+        }
+    }.take(budget)
+}
 
 /**
  * 枚举存活线程但不抓取堆栈。
