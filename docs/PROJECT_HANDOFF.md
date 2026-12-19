@@ -1,6 +1,6 @@
 # AndroidAPM 项目交接快照
 
-> 同步日期：2026-11-30｜分支：`develop`｜当前 tip 请执行 `git log --oneline -n 10`
+> 同步日期：2026-12-19｜分支：`develop`｜当前 tip 请执行 `git log --oneline -n 10`
 
 ## 结论
 
@@ -14,7 +14,7 @@
 
 2026-09-07 审查修复已覆盖上传取消/退出证据、不可被 signal 打断的退避、V3 不兼容行单独处置、不可变字段快照/未知对象拒绝、邮箱线性扫描、保留发生身份与维度的数值聚合、FrameMetrics idle 误报和 OkHttp route 重试最终状态。升级策略明确：无 occurrence 的历史行在内置 SQLite + strict V3 路径按 owner discard 并计数，不补当前身份、不降级协议；自定义旧 store 保留拒绝行自己的 retry/TTL 策略。详见 `docs/Android_APM_项目文档.md` 的本轮修复说明。
 
-本轮最终验证（2026-11-30，JDK 21）：`python tools/verify_ci.py` 完整通过；强制重跑 Android 126 suites / 909 tests、model 5 suites / 65 tests、独立 plugin 1 suite / 23 tests（共 132 suites / 997 JUnit tests）及 56 项 Python 测试（11 release verifier + 45 benchmark/device-lab），全部 0 failures/errors/skipped。根与 plugin API check、24 份基线、四组严格依赖元数据（588/389/383/256）、本地候选 25 坐标（22 AAR / 26 JAR / 25 POM）以及独立 Maven consumer `--refresh-dependencies clean assembleDebug`（含 ASM 插桩）与 40 份文档检查全绿。真机验证记录（Xiaomi `22041216UC` Android 14 `modern-api34-36`）：clean `67ee0f9` 完成 Schema-v3 `smoke-api34` 与 63.4s `ScenarioDriverTest` 15 模块实操采集；本轮修复后完成示例 Debug/AndroidTest APK、Native `apm-io` CMake 重编译与冷启 Logcat 校验（`io_native_install` 内部错误与空队列 `Dispatcher admission busy` 丢包均已消除），真机微基准与锁屏后 UI 用例因 HyperOS OEM 权限/锁屏门禁保留外部待办。这不是外部 Maven 发布或 24h/72h/生产 PostgreSQL/TLS/SigNoz 验收。
+本轮最终验证（2026-12-19，JDK 21）：`python tools/verify_ci.py` 完整通过；强制重跑 Android 127 suites / 928 tests、model 5 suites / 65 tests、独立 plugin 1 suite / 23 tests（共 133 suites / 1016 JUnit tests）及 61 项 Python 测试（16 release verifier + 45 benchmark/device-lab），全部 0 failures/errors/skipped。根与 plugin API check、24 份基线、四组严格依赖元数据（668/392/383/310，依赖已刷新到 lifecycle 2.11.1 / fragment 1.9.2 / appcompat 1.8.0 / Robolectric 4.18.1 / Gson 2.15.0 / Tink 1.24.0 / ASM 9.11.1）、本地候选 25 坐标（22 AAR / 26 JAR / 25 POM）以及独立 Maven consumer `--refresh-dependencies clean assembleDebug`（含 ASM 插桩）与 40 份文档检查全绿。真机验证记录（Xiaomi `22041216UC` Android 14 `modern-api34-36`）：clean `67ee0f9` 完成 Schema-v3 `smoke-api34` 与 63.4s `ScenarioDriverTest` 15 模块实操采集；上轮修复后完成示例 Debug/AndroidTest APK、Native `apm-io` CMake 重编译与冷启 Logcat 校验（`io_native_install` 内部错误与空队列 `Dispatcher admission busy` 丢包均已消除），真机微基准与锁屏后 UI 用例因 HyperOS OEM 权限/锁屏门禁保留外部待办。这不是外部 Maven 发布或 24h/72h/生产 PostgreSQL/TLS/SigNoz 验收。
 
 ## 事实源
 
@@ -40,8 +40,8 @@
 | 监控模块 | 15 |
 | 扩展模块 | 2 |
 | 分发 Bundle | 1：`apm-bundle` |
-| 主源码 | 169：164 Kotlin + 4 C + 1 proto |
-| 测试/benchmark 源文件 | 131（Gradle 的 `src/test` 与 `src/androidTest`） |
+| 主源码 | 170：165 Kotlin + 4 C + 1 proto |
+| 测试/benchmark 源文件 | 132（Gradle 的 `src/test` 与 `src/androidTest`） |
 | Gradle daemon | JDK 21 |
 | Java toolchain | 21 |
 | Gradle / AGP / Kotlin | 9.6.0 / 9.5.2 / 2.2.21 |
