@@ -30,6 +30,8 @@ import org.robolectric.annotation.Config
 /** End-to-end process-local consent lifecycle tests for strict production collection. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
+// 遗留 readPending/markRetry/deletePending 仅作为测试检查辅助；生产重放走 claim/ack/fail。
+@Suppress("DEPRECATION")
 class ApmConsentLifecycleTest {
     /** Robolectric application used to create the real SQLite outbox. */
     private lateinit var application: Application

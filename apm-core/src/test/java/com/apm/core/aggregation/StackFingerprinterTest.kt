@@ -16,6 +16,8 @@ import org.junit.Test
  * 3. 无栈信息的事件不做去重
  * 4. 窗口过期后重复指纹视为新事件
  */
+// 本测试覆盖已弃用的 check/checkAt 入口本身，随 0.3.0 移除。
+@Suppress("DEPRECATION")
 class StackFingerprinterTest {
 
     /** No-frame text and Java hash collisions must not be mistaken for identical failures. */

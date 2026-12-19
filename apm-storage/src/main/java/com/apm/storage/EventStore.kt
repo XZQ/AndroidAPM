@@ -112,9 +112,15 @@ interface PendingEventStore : EventStore {
     /**
      * Reads pending events by priority and age.
      *
+     * 仅作为不支持租约的旧 store 的 `claimPending` 默认实现兜底保留；运行时持久重放没有调用方。
+     * 计划于 0.3.0 移除，见 `docs/API_COMPATIBILITY.md`。
+     *
      * @param limit maximum number of rows
      * @return pending rows in upload order
      */
+    @Deprecated(
+        message = "无运行时调用方；持久重放请使用 claimPending/acknowledgeClaim/failClaim。计划于 0.3.0 移除。"
+    )
     fun readPending(limit: Int): List<PendingEvent>
 
     /**
@@ -130,6 +136,7 @@ interface PendingEventStore : EventStore {
      * @param leaseDurationMs duration after which abandoned rows are reclaimable
      * @return rows owned by [ownerId] until acknowledgement, failure, or expiry
      */
+    @Suppress("DEPRECATION")
     fun claimPending(ownerId: String, limit: Int, nowMs: Long, leaseDurationMs: Long): List<PendingEvent> =
         readPending(limit)
 
@@ -140,6 +147,7 @@ interface PendingEventStore : EventStore {
      * @param ids claimed row identifiers
      * @return acknowledged row count
      */
+    @Suppress("DEPRECATION")
     fun acknowledgeClaim(ownerId: String, ids: List<Long>): Int = deletePending(ids)
 
     /**
@@ -148,6 +156,7 @@ interface PendingEventStore : EventStore {
      * @param ownerId upload worker owner identifier
      * @param ids claimed row identifiers
      */
+    @Suppress("DEPRECATION")
     fun failClaim(ownerId: String, ids: List<Long>) = markRetry(ids)
 
     /**
@@ -161,16 +170,28 @@ interface PendingEventStore : EventStore {
     /**
      * Deletes events acknowledged by the server.
      *
+     * 仅作为不支持租约的旧 store 的 `acknowledgeClaim` 默认实现兜底保留；运行时持久重放没有调用方。
+     * 计划于 0.3.0 移除，见 `docs/API_COMPATIBILITY.md`。
+     *
      * @param ids row identifiers
      * @return deleted row count
      */
+    @Deprecated(
+        message = "无运行时调用方；持久重放请使用 acknowledgeClaim/discardClaim。计划于 0.3.0 移除。"
+    )
     fun deletePending(ids: List<Long>): Int
 
     /**
      * Increments retry counters after a failed upload cycle.
      *
+     * 仅作为不支持租约的旧 store 的 `failClaim` 默认实现兜底保留；运行时持久重放没有调用方。
+     * 计划于 0.3.0 移除，见 `docs/API_COMPATIBILITY.md`。
+     *
      * @param ids row identifiers
      */
+    @Deprecated(
+        message = "无运行时调用方；持久重放请使用 failClaim。计划于 0.3.0 移除。"
+    )
     fun markRetry(ids: List<Long>)
 
     /**

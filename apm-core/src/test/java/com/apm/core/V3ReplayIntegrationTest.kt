@@ -37,6 +37,8 @@ import java.util.zip.GZIPInputStream
 /** Real SQLite/HTTP replay across legacy durable data, V3 aggregation and privacy processing. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
+// 遗留 readPending/markRetry/deletePending 仅作为测试检查辅助；生产重放走 claim/ack/fail。
+@Suppress("DEPRECATION")
 class V3ReplayIntegrationTest {
     /** A legacy row is explicitly discarded while valid raw and aggregated V3 rows receive exact ACK. */
     @Test

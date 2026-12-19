@@ -120,6 +120,7 @@ class StackFingerprinter(
     @Deprecated(
         message = "仅服务于已弃用的 check/checkAt 去重入口；计划于 0.3.0 随之移除。"
     )
+    @Suppress("DEPRECATION")
     sealed class DedupResult {
         /** 首次出现（或窗口外再次出现），应正常上报。 */
         object New : DedupResult()

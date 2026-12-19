@@ -12,6 +12,8 @@ import org.robolectric.RuntimeEnvironment
 
 /** Fixed-seed state-machine coverage for durable outbox ownership invariants. */
 @RunWith(RobolectricTestRunner::class)
+// 遗留 readPending/markRetry/deletePending 仅作为测试检查辅助；生产重放走 claim/ack/fail。
+@Suppress("DEPRECATION")
 class OutboxReliabilityStateMachineTest {
 
     /** Exercises mixed duplicate, claim, acknowledgement, failure, release, and expiry operations. */

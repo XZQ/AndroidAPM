@@ -284,6 +284,7 @@ class SQLiteEventStore(
      * @param limit 最大条数
      * @return (data, id) 列表，优先级高的在前
      */
+    @Suppress("OVERRIDE_DEPRECATION")
     @Synchronized
     override fun readPending(limit: Int): List<PendingEvent> {
         if (limit <= 0) {
@@ -500,6 +501,7 @@ class SQLiteEventStore(
      * @param ids 要删除的事件 ID 列表
      * @return 删除的行数
      */
+    @Suppress("OVERRIDE_DEPRECATION")
     @Synchronized
     override fun deletePending(ids: List<Long>): Int {
         return deletePendingLocked(ids)
@@ -533,6 +535,7 @@ class SQLiteEventStore(
      *
      * @param ids row identifiers
      */
+    @Suppress("OVERRIDE_DEPRECATION")
     @Synchronized
     override fun markRetry(ids: List<Long>) {
         if (ids.isEmpty()) {

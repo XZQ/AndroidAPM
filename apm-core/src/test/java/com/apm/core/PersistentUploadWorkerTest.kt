@@ -21,6 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Verifies durable replay and acknowledgement behavior.
  */
+// 测试替身仍实现遗留成员以模拟不支持租约的旧 store。
+@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 class PersistentUploadWorkerTest {
 
     /** New event signals cannot shorten the endpoint's Retry-After deadline. */

@@ -19,6 +19,7 @@
   - **launch**：`enableFirstFrameTracking` 不再依赖 `enableColdStart`——首帧监听在进程首个 Activity 创建路径独立注册（冷启动超过 `launchTimeoutMs` 时仍不作为基线）；`onAppOnCreateStart()` 记录的边界终于被消费：宿主同时上报 start/end 时冷启动与首帧事件新增 `phaseAppOnCreateMs`（Application.onCreate 自身耗时），缺 start 边界则省略。新增 4 个生命周期回归。
   - **memory**：`OomMonitor` 的 Java Heap warn/critical 区间与 `native_heap_warn` 改为边沿触发（持续高于阈值只上报一次，回落重新武装；critical→warn 不补发 WARN），与系统低内存告警同一口径，不再与周期快照 `memory_alert` 叠加成逐周期重复告警；`memory_alert`/`oom_*`/`memory_leak`/`hprof_dump`/`native_heap_stats` 的 25+ 个内联字段名收敛为 `MemoryFields` 单一常量来源；`native_heap_stats` 新增瞬时值规范键 `nativeAllocatedBytes`/`nativeFreeBytes`，旧 `nativeTotalAllocBytes`/`nativeTotalFreeBytes` 作为同值别名登记 0.3.0 移除；移除 `MemorySampler` 中 minSdk 24 下不可达的两处 `SDK_INT >= M` 守卫。新增 3 个单元测试。
   - **thread monitor**：`blocked_thread` 的 `threadInfo` 改为按线程数均分 `maxStackTraceLength` 预算、边构建边截断（原来先拼接全部线程堆栈再截断，只剩第一个线程的堆栈）；格式化提取为纯函数 `formatBlockedThreads` 并新增 3 个回归。
+  - **storage 遗留 API**：`PendingEventStore.readPending` / `markRetry` / `deletePending` 标记 `@Deprecated` 并登记 0.3.0 移除（它们只作为不支持租约的旧 store 的 `claimPending`/`acknowledgeClaim`/`failClaim` 默认实现兜底，运行时持久重放没有调用方）；接口默认实现、`SQLiteEventStore` 覆写与测试替身显式抑制弃用告警，公开 ABI 零变化。
 
 ## 2026-12-04
 

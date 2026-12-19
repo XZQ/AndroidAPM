@@ -25,6 +25,8 @@ import org.robolectric.RuntimeEnvironment
  * outbox 读取顺序、成功确认删除、重试计数、过期清理与坏行容忍。
  */
 @RunWith(RobolectricTestRunner::class)
+// 遗留 readPending/markRetry/deletePending 仅作为测试检查辅助；生产重放走 claim/ack/fail。
+@Suppress("DEPRECATION")
 class SQLiteEventStoreTest {
 
     /** Permanent rejection uses the same exact ownership predicate and accounting as successful ACK. */
