@@ -59,7 +59,7 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     /** 当前设备是否命中采样（由 sampleRate 决定）。 */
     private var samplingEnabled: Boolean = true
 
-    // --- Phase 2: 泄漏检测 ---
+    // --- 泄漏检测 ---
     /** One bounded background queue shared by all lifecycle leak detectors in this session. */
     private var leakChecks: LeakCheckQueue? = null
     /** Activity 泄漏检测器。 */
@@ -69,13 +69,13 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     /** 每个 Activity 对应的 Fragment 泄漏检测器。线程安全 Map。 */
     private val fragmentLeakDetectors = ConcurrentHashMap<Activity, FragmentLeakDetector>()
 
-    // --- Phase 3: OOM ---
+    // --- OOM ---
     /** OOM 预警监控器。 */
     private var oomMonitor: OomMonitor? = null
     /** Hprof 文件 dump 器。 */
     private var hprofDumper: HprofDumper? = null
 
-    // --- Phase 4: Native ---
+    // --- Native ---
     /** Native Heap 监控器。 */
     private var nativeHeapMonitor: NativeHeapMonitor? = null
 
@@ -140,7 +140,7 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
         if (config.enableActivityLeak || config.enableFragmentLeak) {
             leakChecks = LeakCheckQueue(config.leakCheckDelayMs)
         }
-        // Phase 2: Activity 泄漏检测
+        // Activity 泄漏检测
         if (config.enableActivityLeak) {
             activityLeakDetector = ActivityLeakDetector(
                 checkDelayMs = config.leakCheckDelayMs,
@@ -150,12 +150,12 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
             apmContext.application.registerActivityLifecycleCallbacks(activityLeakDetector)
         }
 
-        // Phase 2: ViewModel 泄漏检测
+        // ViewModel 泄漏检测
         if (config.enableViewModelLeak) {
             viewModelLeakDetector = ViewModelLeakDetector()
         }
 
-        // Phase 3: OOM 预警 + Hprof Dump
+        // OOM 预警 + Hprof Dump
         if (config.enableOomMonitor) {
             if (config.enableHprofDump) {
                 val dumpContext = apmContext
@@ -175,7 +175,7 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
             oomMonitor = OomMonitor(config, hprofDumper)
         }
 
-        // Phase 4: Native Heap 监控
+        // Native Heap 监控
         if (config.enableNativeMonitor) {
             nativeHeapMonitor = NativeHeapMonitor()
             nativeHeapMonitor?.enable()

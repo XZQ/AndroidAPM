@@ -27,7 +27,7 @@ data class MemoryConfig(
     /** 是否监听 onTrimMemory 回调并触发采样。 */
     val enableTrimCallbacks: Boolean = true,
 
-    // --- 泄漏检测 (Phase 2) ---
+    // --- 泄漏检测 ---
     /** 是否开启 Activity 泄漏检测。 */
     val enableActivityLeak: Boolean = true,
     /** 是否开启 Fragment 泄漏检测。 */
@@ -37,7 +37,7 @@ data class MemoryConfig(
     /** Activity 销毁后延迟多久检查泄漏（毫秒），给 GC 足够时间。 */
     val leakCheckDelayMs: Long = DEFAULT_LEAK_CHECK_DELAY_MS,
 
-    // --- OOM / Dump (Phase 3) ---
+    // --- OOM / Dump ---
     /** 是否开启 OOM 预警监控。 */
     val enableOomMonitor: Boolean = true,
     /** 是否开启 hprof dump。 */
@@ -49,7 +49,7 @@ data class MemoryConfig(
     /** 是否开启 hprof strip 裁剪。 */
     val enableHprofStrip: Boolean = false,
 
-    // --- Native (Phase 4) ---
+    // --- Native ---
     /** 是否开启 Native Heap 监控。 */
     val enableNativeMonitor: Boolean = false,
     /** Native Heap 分配量告警阈值（KB）。 */

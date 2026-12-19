@@ -106,35 +106,35 @@ data class ApmConfig(
     /** 业务上下文提供者；调用位置和新鲜度由 [bizContextCaptureMode] 控制。 */
     val bizContextProvider: BizContextProvider = BizContextProvider.EMPTY,
 
-    // --- Phase 5: 限流 ---
+    // --- 限流 ---
     /** 每个时间窗口内允许通过的最大事件数（按 module/name 分桶）。 */
     val rateLimitEventsPerWindow: Int = DEFAULT_RATE_LIMIT_EVENTS,
     /** 限流窗口时长（毫秒）。 */
     val rateLimitWindowMs: Long = DEFAULT_RATE_LIMIT_WINDOW_MS,
 
-    // --- Phase 5: 灰度 ---
+    // --- 灰度 ---
     /** 动态配置提供者，对接远程配置中心（Apollo / Firebase 等）。 */
     val dynamicConfigProvider: DynamicConfigProvider = DynamicConfigProvider.NOOP,
     /** 灰度发布控制器，按版本/用户/百分比控制功能开关。 */
     val grayController: GrayReleaseController? = null,
 
-    // --- Phase 8: 序列化 ---
+    // --- 序列化 ---
     /** Wire encoding; strict default HTTP delivery requires the versioned protobuf envelope. */
     val serializationFormat: SerializationFormat = SerializationFormat.LINE_PROTOCOL,
 
-    // --- Phase 8: 聚合 ---
+    // --- 聚合 ---
     /** 是否启用客户端事件聚合（高频 METRIC 滑动窗口 + ALERT 栈指纹去重）。 */
     val enableAggregation: Boolean = false,
     /** 聚合窗口时长（毫秒），默认 5 分钟。 */
     val aggregationWindowMs: Long = DEFAULT_AGGREGATION_WINDOW_MS,
 
-    // --- Phase 8: PII 脱敏 ---
+    // --- PII 脱敏 ---
     /** 是否启用 PII 脱敏；默认开启，确需保留原文时必须由接入方显式关闭并完成隐私评审。 */
     val enablePiiSanitization: Boolean = true,
     /** 自定义脱敏规则（追加到内置规则之后）。 */
     val customSanitizationRules: List<com.apm.core.privacy.SanitizationRule> = emptyList(),
 
-    // --- Phase 5: 重试 ---
+    // --- 重试 ---
     /** 是否开启上传重试（指数退避）。 */
     val enableRetry: Boolean = true,
     /** 最大重试次数。 */
