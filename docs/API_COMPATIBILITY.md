@@ -138,3 +138,4 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 | 模块 / 事件 | 已弃用键 | 规范键 |
 |---|---|---|
 | apm-trace / `<span name>` | `duration_ms`（snake_case，与全仓 camelCase 约定不一致） | `durationMs` |
+| apm-memory / `native_heap_stats` | `nativeTotalAllocBytes`、`nativeTotalFreeBytes`（Debug API 下并非累计量，而是瞬时值） | `nativeAllocatedBytes`、`nativeFreeBytes` |

@@ -3,6 +3,7 @@ package com.apm.memory.oom
 import com.apm.core.ApmClock
 import com.apm.memory.ApmMemoryReportSink
 import com.apm.memory.MemoryConfig
+import com.apm.memory.MemoryFields
 import com.apm.memory.MemoryReport
 import com.apm.memory.MemoryReportSink
 import com.apm.memory.MemorySnapshot
@@ -36,6 +37,12 @@ internal class OomMonitor(
     private val systemLowMemoryReported = AtomicBoolean(false)
     /** 系统内存接近阈值预警的边沿状态。 */
     private val systemMemWarnReported = AtomicBoolean(false)
+    /** Java Heap 警告区间的边沿状态，避免持续高于阈值期间每个采样周期重复 WARN。 */
+    private val javaHeapWarnReported = AtomicBoolean(false)
+    /** Java Heap 危险区间的边沿状态，避免持续高于阈值期间每个采样周期重复 ERROR。 */
+    private val javaHeapCriticalReported = AtomicBoolean(false)
+    /** Native Heap 告警的边沿状态，与系统低内存告警同一口径。 */
+    private val nativeHeapWarnReported = AtomicBoolean(false)
 
     /**
      * 检查一次快照是否触发 OOM 预警。
@@ -51,6 +58,9 @@ internal class OomMonitor(
      * 检查 Java Heap 使用率。
      * - >= criticalRatio：触发 dump + ERROR 告警
      * - >= warnRatio：仅 WARN 告警
+     *
+     * 告警按区间边沿触发：持续高于某一阈值期间只上报一次，回落到更低区间后重新武装；
+     * 从危险区间回落到警告区间不额外补发 WARN，避免与周期快照 `memory_alert` 叠加成逐周期重复告警。
      */
     private fun checkJavaHeapThreshold(snapshot: MemorySnapshot) {
         if (snapshot.javaHeapMaxMb <= 0L) {
@@ -60,39 +70,49 @@ internal class OomMonitor(
 
         when {
             ratio >= config.javaHeapCriticalRatio -> {
-                // 危险级别：发送 ERROR 告警 + 触发 dump
-                reportSink.emit(MemoryReport(
-                    name = EVENT_OOM_CRITICAL,
-                    kind = ApmEventKind.ALERT,
-                    severity = ApmSeverity.ERROR, priority = ApmPriority.HIGH,
-                    scene = snapshot.scene,
-                    foreground = snapshot.foreground,
-                    fields = mapOf(
-                        "javaHeapRatio" to String.format(Locale.ROOT, "%.2f", ratio),
-                        "javaHeapUsedMb" to snapshot.javaHeapUsedMb,
-                        "javaHeapMaxMb" to snapshot.javaHeapMaxMb
-                    )
-                ))
+                // 危险级别：进入该区间时发送一次 ERROR 告警；dump 另有冷却控制
+                if (javaHeapCriticalReported.compareAndSet(false, true)) {
+                    javaHeapWarnReported.set(true)
+                    reportSink.emit(MemoryReport(
+                        name = EVENT_OOM_CRITICAL,
+                        kind = ApmEventKind.ALERT,
+                        severity = ApmSeverity.ERROR, priority = ApmPriority.HIGH,
+                        scene = snapshot.scene,
+                        foreground = snapshot.foreground,
+                        fields = heapFields(ratio, snapshot)
+                    ))
+                }
                 // Locale.ROOT：dump 原因/文件名同样必须用点号小数，跨区域设置稳定。
                 triggerDump("java_heap_critical_${String.format(Locale.ROOT, "%.2f", ratio)}")
             }
             ratio >= config.javaHeapWarnRatio -> {
-                // 警告级别：仅发送告警
-                reportSink.emit(MemoryReport(
-                    name = EVENT_OOM_WARN,
-                    kind = ApmEventKind.ALERT,
-                    severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
-                    scene = snapshot.scene,
-                    foreground = snapshot.foreground,
-                    fields = mapOf(
-                        "javaHeapRatio" to String.format(Locale.ROOT, "%.2f", ratio),
-                        "javaHeapUsedMb" to snapshot.javaHeapUsedMb,
-                        "javaHeapMaxMb" to snapshot.javaHeapMaxMb
-                    )
-                ))
+                // 警告级别：离开危险区间后重新武装 critical；仅首次进入警告区间时发送 WARN
+                javaHeapCriticalReported.set(false)
+                if (javaHeapWarnReported.compareAndSet(false, true)) {
+                    reportSink.emit(MemoryReport(
+                        name = EVENT_OOM_WARN,
+                        kind = ApmEventKind.ALERT,
+                        severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
+                        scene = snapshot.scene,
+                        foreground = snapshot.foreground,
+                        fields = heapFields(ratio, snapshot)
+                    ))
+                }
+            }
+            else -> {
+                // 回落到警告阈值以下：两个区间都重新武装，下次越界再次告警
+                javaHeapCriticalReported.set(false)
+                javaHeapWarnReported.set(false)
             }
         }
     }
+
+    /** Builds the shared Java-heap alert payload; the ratio text is locale-stable for wire consumers. */
+    private fun heapFields(ratio: Float, snapshot: MemorySnapshot): Map<String, Any> = mapOf(
+        MemoryFields.JAVA_HEAP_RATIO to String.format(Locale.ROOT, "%.2f", ratio),
+        MemoryFields.JAVA_HEAP_USED_MB to snapshot.javaHeapUsedMb,
+        MemoryFields.JAVA_HEAP_MAX_MB to snapshot.javaHeapMaxMb
+    )
 
     /**
      * 检查系统低内存状态。
@@ -143,20 +163,25 @@ internal class OomMonitor(
 
     /**
      * 检查 Native Heap 分配量是否超阈值。
+     * 边沿触发：首次超过阈值时上报一次，回落到阈值以下后重新武装。
      */
     private fun checkNativeHeapThreshold(snapshot: MemorySnapshot) {
         if (snapshot.nativeHeapAllocatedKb > config.nativeHeapWarnKb) {
-            reportSink.emit(MemoryReport(
-                name = EVENT_NATIVE_HEAP_WARN,
-                kind = ApmEventKind.ALERT,
-                severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
-                scene = snapshot.scene,
-                foreground = snapshot.foreground,
-                fields = mapOf(
-                    "nativeHeapAllocatedKb" to snapshot.nativeHeapAllocatedKb,
-                    "nativeHeapWarnKb" to config.nativeHeapWarnKb
-                )
-            ))
+            if (nativeHeapWarnReported.compareAndSet(false, true)) {
+                reportSink.emit(MemoryReport(
+                    name = EVENT_NATIVE_HEAP_WARN,
+                    kind = ApmEventKind.ALERT,
+                    severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
+                    scene = snapshot.scene,
+                    foreground = snapshot.foreground,
+                    fields = mapOf(
+                        MemoryFields.NATIVE_HEAP_ALLOCATED_KB to snapshot.nativeHeapAllocatedKb,
+                        MemoryFields.NATIVE_HEAP_WARN_KB to config.nativeHeapWarnKb
+                    )
+                ))
+            }
+        } else {
+            nativeHeapWarnReported.set(false)
         }
     }
 

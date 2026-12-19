@@ -69,6 +69,48 @@ class OomMonitorTest {
         assertEquals(100L, report.fields["nativeHeapWarnKb"])
         assertTrue((report.fields["nativeHeapAllocatedKb"] as Long) > 100L)
     }
+
+    /** Staying above one heap band reports once instead of once per sampling period. */
+    @Test
+    fun `heap alerts are edge triggered per band`() {
+        val sink = RecordingOomSink()
+        val monitor = OomMonitor(MemoryConfig(javaHeapWarnRatio = 0.5f, javaHeapCriticalRatio = 0.8f), null, sink)
+        val critical = MemorySnapshot(javaHeapUsedMb = 90, javaHeapMaxMb = 100)
+        val warn = MemorySnapshot(javaHeapUsedMb = 60, javaHeapMaxMb = 100)
+        val healthy = MemorySnapshot(javaHeapUsedMb = 20, javaHeapMaxMb = 100)
+
+        // 持续处于危险区间：只上报一次
+        monitor.check(critical)
+        monitor.check(critical)
+        // 回落到警告区间：不补发 WARN（危险事件已覆盖该状态）
+        monitor.check(warn)
+        // 回落到健康区间后重新武装，再次越界才再次告警
+        monitor.check(healthy)
+        monitor.check(warn)
+        monitor.check(critical)
+
+        assertEquals(
+            listOf("oom_critical", "oom_warn", "oom_critical"),
+            sink.reports.map(MemoryReport::name)
+        )
+    }
+
+    /** Native heap warnings re-arm only after the allocation drops back below the threshold. */
+    @Test
+    fun `native heap warning is edge triggered`() {
+        val sink = RecordingOomSink()
+        val monitor = OomMonitor(MemoryConfig(nativeHeapWarnKb = 100), null, sink)
+
+        monitor.check(MemorySnapshot(nativeHeapAllocatedKb = 101))
+        monitor.check(MemorySnapshot(nativeHeapAllocatedKb = 150))
+        monitor.check(MemorySnapshot(nativeHeapAllocatedKb = 50))
+        monitor.check(MemorySnapshot(nativeHeapAllocatedKb = 120))
+
+        assertEquals(
+            listOf("native_heap_warn", "native_heap_warn"),
+            sink.reports.map(MemoryReport::name)
+        )
+    }
 }
 
 /** Captures OOM reports for deterministic assertions. */

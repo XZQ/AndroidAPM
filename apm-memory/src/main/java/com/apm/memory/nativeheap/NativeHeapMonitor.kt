@@ -5,6 +5,7 @@ import com.apm.core.Apm
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority
+import com.apm.memory.MemoryFields
 
 /**
  * Native Heap 监控器。
@@ -62,13 +63,20 @@ internal class NativeHeapMonitor {
             kind = ApmEventKind.METRIC,
             severity = ApmSeverity.INFO, priority = ApmPriority.HIGH,
             scene = scene,
-            fields = mapOf(
-                "nativeCurrentBytes" to stats.currentBytes,
-                "nativeTotalAllocBytes" to stats.totalAllocBytes,
-                "nativeTotalFreeBytes" to stats.totalFreeBytes
-            )
+            fields = statsFields(stats)
         )
     }
+
+    /** Builds the native-heap event payload: canonical instantaneous keys plus deprecated total aliases. */
+    internal fun statsFields(stats: NativeHeapStats): Map<String, Any> = mapOf(
+        MemoryFields.NATIVE_CURRENT_BYTES to stats.currentBytes,
+        // 规范键：Debug API 提供的是瞬时值，不是累计量
+        MemoryFields.NATIVE_ALLOCATED_BYTES to stats.totalAllocBytes,
+        MemoryFields.NATIVE_FREE_BYTES to stats.totalFreeBytes,
+        // 已弃用别名（计划 0.3.0 移除）：仅作 wire 兼容保留，取值与规范键相同
+        MemoryFields.NATIVE_TOTAL_ALLOC_BYTES_LEGACY to stats.totalAllocBytes,
+        MemoryFields.NATIVE_TOTAL_FREE_BYTES_LEGACY to stats.totalFreeBytes
+    )
 
     /** 禁用监控。 */
     fun disable() {

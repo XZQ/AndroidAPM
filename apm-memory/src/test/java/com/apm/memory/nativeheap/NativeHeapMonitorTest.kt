@@ -66,6 +66,21 @@ class NativeHeapMonitorTest {
         assertEquals(0L, stats.allocCount)
     }
 
+    /** 事件字段同时携带瞬时值规范键与已弃用的 total 别名，两者取值一致。 */
+    @Test
+    fun `stats fields carry canonical keys and legacy aliases`() {
+        val monitor = NativeHeapMonitor()
+        val stats = NativeHeapStats(currentBytes = 10L, totalAllocBytes = 10L, totalFreeBytes = 4L)
+
+        val fields = monitor.statsFields(stats)
+
+        assertEquals(10L, fields["nativeCurrentBytes"])
+        assertEquals(10L, fields["nativeAllocatedBytes"])
+        assertEquals(4L, fields["nativeFreeBytes"])
+        assertEquals(10L, fields["nativeTotalAllocBytes"])
+        assertEquals(4L, fields["nativeTotalFreeBytes"])
+    }
+
     companion object {
         /** 测试场景名。 */
         private const val TEST_SCENE = "test"

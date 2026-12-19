@@ -6,6 +6,7 @@ import com.apm.core.ApmClock
 import com.apm.core.ApmExecutors
 import com.apm.core.ApmLogger
 import com.apm.memory.MemoryConfig
+import com.apm.memory.MemoryFields
 import com.apm.memory.MemoryReport
 import com.apm.memory.MemoryReportSink
 import com.apm.memory.ApmMemoryReportSink
@@ -171,9 +172,9 @@ internal class HprofDumper(
             kind = ApmEventKind.FILE,
             severity = ApmSeverity.INFO, priority = ApmPriority.HIGH,
             fields = mapOf(
-                "reason" to reason,
-                "filePath" to uploadFile.absolutePath,
-                "fileSizeKb" to uploadFile.length() / BYTES_PER_KB
+                MemoryFields.REASON to reason,
+                MemoryFields.DUMP_FILE_PATH to uploadFile.absolutePath,
+                MemoryFields.DUMP_FILE_SIZE_KB to uploadFile.length() / BYTES_PER_KB
             )
         )
         if (guardedReport != null) {

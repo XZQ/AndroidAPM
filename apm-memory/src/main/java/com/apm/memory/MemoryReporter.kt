@@ -62,9 +62,9 @@ internal class MemoryReporter(
                 scene = snapshot.scene,
                 foreground = snapshot.foreground,
                 fields = snapshot.toFields(reason) + mapOf(
-                    "alertReasons" to alertReasons.joinToString(","),
+                    MemoryFields.ALERT_REASONS to alertReasons.joinToString(","),
                     // Locale.ROOT：wire 字段必须用点号小数，避免某些区域设置输出逗号。
-                    "javaHeapRatio" to String.format(Locale.ROOT, "%.2f", heapRatio)
+                    MemoryFields.JAVA_HEAP_RATIO to String.format(Locale.ROOT, "%.2f", heapRatio)
                 )
             ))
         }
@@ -82,10 +82,10 @@ internal class MemoryReporter(
             severity = ApmSeverity.WARN, priority = ApmPriority.HIGH,
             scene = result.scene,
             fields = mapOf(
-                "leakClass" to result.leakClass,
-                "leakType" to result.type.name,
-                "retainedCount" to result.retainedCount,
-                "suspectFields" to result.suspectFields.joinToString(",")
+                MemoryFields.LEAK_CLASS to result.leakClass,
+                MemoryFields.LEAK_TYPE to result.type.name,
+                MemoryFields.RETAINED_COUNT to result.retainedCount,
+                MemoryFields.SUSPECT_FIELDS to result.suspectFields.joinToString(",")
             )
         ))
     }

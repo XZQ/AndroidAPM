@@ -2,7 +2,6 @@ package com.apm.memory
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import android.os.Debug
 import com.apm.core.Apm
 import com.apm.core.currentProcessNameCompat
@@ -53,12 +52,8 @@ internal class MemorySampler(private val context: Context) {
             dalvikPssKb = pssInfo.dalvikPss,
             nativePssKb = pssInfo.nativePss,
             otherPssKb = pssInfo.otherPss,
-            // GPU 内存仅 API 23+ 可获取
-            graphicsPssKb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                pssInfo.getMemoryStat("summary.graphics")?.toIntOrNull() ?: 0
-            } else {
-                0
-            },
+            // summary.graphics 统计项自 API 23 起可用，minSdk 24 下无需版本守卫
+            graphicsPssKb = pssInfo.getMemoryStat(GRAPHICS_MEMORY_STAT)?.toIntOrNull() ?: 0,
             nativeHeapSizeKb = Debug.getNativeHeapSize() / BYTES_PER_KB,
             nativeHeapAllocatedKb = Debug.getNativeHeapAllocatedSize() / BYTES_PER_KB,
             nativeHeapFreeKb = Debug.getNativeHeapFreeSize() / BYTES_PER_KB,
@@ -76,15 +71,13 @@ internal class MemorySampler(private val context: Context) {
     }
 
     /**
-     * 采集 GC 统计信息。API 23+ 可用。
+     * 采集 GC 统计信息。
+     * `Debug.getRuntimeStat` 自 API 23 起为公开 API，minSdk 24 下无需版本守卫。
      * @return (gcCount, gcTimeMs)
      */
     private fun collectGcStats(): Pair<Long, Long> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            return 0L to 0L
-        }
-        val count = Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() ?: 0L
-        val time = Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull() ?: 0L
+        val count = Debug.getRuntimeStat(STAT_GC_COUNT)?.toLongOrNull() ?: 0L
+        val time = Debug.getRuntimeStat(STAT_GC_TIME)?.toLongOrNull() ?: 0L
         return count to time
     }
 
@@ -133,6 +126,12 @@ internal class MemorySampler(private val context: Context) {
         private const val BYTES_PER_MB = 1024L * 1024L
         /** /proc/self/status 文件路径。 */
         private const val PROC_STATUS_PATH = "/proc/self/status"
+        /** Debug.MemoryInfo 中 GPU 图形内存的统计项键。 */
+        private const val GRAPHICS_MEMORY_STAT = "summary.graphics"
+        /** ART 累计 GC 次数的 runtime-stat 键。 */
+        private const val STAT_GC_COUNT = "art.gc.gc-count"
+        /** ART 累计 GC 耗时（毫秒）的 runtime-stat 键。 */
+        private const val STAT_GC_TIME = "art.gc.gc-time"
 
         /** 自监控 tag：解析 /proc/self/status 失败。 */
         private const val ERROR_TAG_PROC_STATUS = "memory_proc_status"

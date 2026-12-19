@@ -1,6 +1,6 @@
 # apm-memory 模块
 
-> 同步日期：2026-12-04｜模块名：`memory`
+> 同步日期：2026-12-19｜模块名：`memory`
 
 ## 目的与入口
 
@@ -14,7 +14,7 @@
 - `ActivityLeakDetector`：destroy 后 WeakReference + delayed GC/check
 - `FragmentLeakDetector`：Fragment 生命周期
 - `ViewModelLeakDetector`：检查非 `Application` 的 `Context` 或 `View` 持有（排除 `AndroidViewModel` 进程级 `Application` 引用）
-- `OomMonitor`：heap/PSS/native/system trim 阈值；系统 low-memory 与 trim 回调采用边沿触发，只在进入/退出告警状态时上报一次，并附带当时的 `systemAvailMemKb` / `lowMemThresholdKb`，不随每次广播重复上报同一状态
+- `OomMonitor`：heap/PSS/native/system trim 阈值；Java Heap 的 warn/critical 区间、native heap 与系统 low-memory/trim 回调全部采用边沿触发——只在进入告警区间时上报一次，回落到更低区间后重新武装（critical 回落到 warn 区间不补发 WARN，避免与周期快照 `memory_alert` 叠加成逐周期重复告警），并附带当时的 `systemAvailMemKb` / `lowMemThresholdKb`。hprof dump 仍按自身 cooldown 独立触发。事件字段名统一来自 `MemoryFields` 单一常量来源。`native_heap_stats` 新增瞬时值规范键 `nativeAllocatedBytes` / `nativeFreeBytes`，旧 `nativeTotalAllocBytes` / `nativeTotalFreeBytes`（Debug API 下并非累计量）作为同值别名保留并登记 0.3.0 移除（见 [API 兼容策略](../API_COMPATIBILITY.md)）
 - `HprofDumper`：直接或可选 fork dump、可选 strip，模块启动与每次成功 dump 后清理，raw/strip 合计最多保留 5 个文件；当前报告文件优先保留，独占临时路径避免同毫秒覆盖
 - `HprofStripProcessor`：以 8 KiB 缓冲流式解析 4/8 字节 ID 与 ART heap/root/class/array 布局，保留结构并等长清零 primitive payload；不缩减文件大小。非法 header/record/type、截断或取消返回失败并删除部分输出
 - `NativeHeapMonitor`：`Debug.getNativeHeapAllocatedSize`

@@ -6,9 +6,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 /** Robolectric smoke coverage for the complete snapshot collection boundary. */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class MemorySamplerTest {
     /** Snapshot collection preserves caller context and returns bounded metrics. */
     @Test
