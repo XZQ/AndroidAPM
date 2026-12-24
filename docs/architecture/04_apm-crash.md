@@ -1,6 +1,6 @@
 # apm-crash 模块
 
-> 同步日期：2026-12-19｜模块名：`crash`
+> 同步日期：2026-12-24｜模块名：`crash`
 
 ## 目的与入口
 
@@ -25,7 +25,7 @@
 - `sigaction` 注册致命 signal
 - 默认恢复原 handler 并重抛，让系统生成 tombstone；重抛返回后清除 handler 内的“处理中”标记，使同一 signal 的后续发生仍能进入处理链
 - `enableUnsafeNativeSignalCallback=true` 才允许 signal handler 中的 JNI callback，默认关闭
-- 下次启动扫描 tombstone 并发出 `tombstone_crash` 事件（CRITICAL 优先级的普通 `Apm.emit`，进程仍在运行，由持久 outbox 重放）；只有 JNI 不安全回调路径的 `native_crash` 才走 `emitCriticalSync`（JNI 回调后立即 re-raise，异步队列可能来不及落盘）。扫描按 1,024 字符分块读取、每个文件最多读取前 4,000 字符（与 backtrace 字段上限一致，足以到达 `Backtrace:` 段），按 `文件名:lastModified` 指纹去重，并只回看最近 60 秒内修改的文件，避免冷启动读取整段历史 tombstone。该回看窗口是进程级近似：系统 tombstone 目录不提供按进程过滤的元数据，其他进程的新 tombstone 也可能被读取，由 fingerprint 去重限制重复上报
+- 下次启动扫描 tombstone 并发出 `tombstone_crash` 事件（CRITICAL 优先级的普通 `Apm.emit`，进程仍在运行，由持久 outbox 重放）；只有 JNI 不安全回调路径的 `native_crash` 才走 `emitCriticalSync`（JNI 回调后立即 re-raise，异步队列可能来不及落盘）。扫描按 1,024 字符分块读取、每个文件最多读取前 4,000 字符（与 backtrace 字段上限一致，足以到达 `Backtrace:` 段；Android 10 之前写作小写 `backtrace:`，按不区分大小写匹配。Android 12+ 同目录的 `*.pb` protobuf tombstone 不按文本解析，直接跳过），按 `文件名:lastModified` 指纹去重，并只回看最近 60 秒内修改的文件，避免冷启动读取整段历史 tombstone。该回看窗口是进程级近似：系统 tombstone 目录不提供按进程过滤的元数据，其他进程的新 tombstone 也可能被读取，由 fingerprint 去重限制重复上报
 - `/data/tombstones/` 在生产设备通常受 SELinux 约束不可读；扫描不可达或异常时通过模块 logger 写入独立诊断 journal（各一条 WARN），不再静默跳过。公开 `checkRecentTombstone()` 签名保持不变，模块内部经 internal overload 接线 logger
 
 Native target 具备 16 KiB page-size linker alignment。
@@ -34,7 +34,7 @@ Native target 具备 16 KiB page-size linker alignment。
 
 `collectExitInfo=true` 默认开启；API 30+ 读取 ANR、crash、low-memory/system kill 等原因。trace 最大读取 64 KiB，并用 timestamp store 避免重复消费。
 
-`app_exit` 使用系统记录的退出时间和历史进程名，线程名为 `unknown`，不携带采集时的业务上下文。严格 V3 使用退出前写入 `ActivityManager.setProcessStateSummary` 的完整 occurrence 五字段：serviceVersion、versionCode、appBuild、variant、匿名 installationId；不把当前 release 或 Native frames 填入历史记录。摘要使用带版本标记的严格 UTF-8 编码，总长度最多 128 字节。任一字段无法完整容纳、摘要缺失/损坏/属于其他组件时，历史身份为未知；V3 在入队前拒绝该记录并计入 `HISTORICAL_OCCURRENCE_UNAVAILABLE`，且推进处理水位，避免每次启动反复丢弃同一记录。不会自动降级 V2。显式 V2/旧协议保留 `occurrenceStatus=UNKNOWN` 的历史事实。
+`app_exit` 使用系统记录的退出时间和历史进程名，线程名为 `unknown`，不携带采集时的业务上下文。严格 V3 使用退出前写入 `ActivityManager.setProcessStateSummary` 的完整 occurrence 五字段：serviceVersion、versionCode、appBuild、variant、匿名 installationId；不把当前 release 或 Native frames 填入历史记录。摘要使用带版本标记的严格 UTF-8 编码，总长度最多 128 字节。任一字段无法完整容纳、摘要缺失/损坏/属于其他组件时，历史身份为未知；V3 在入队前拒绝该记录并计入 `HISTORICAL_OCCURRENCE_UNAVAILABLE`，且推进处理水位，避免每次启动反复丢弃同一记录。不会自动降级 V2。显式 V2/旧协议保留 `occurrenceStatus=UNKNOWN` 的历史事实。`reasonName` 覆盖 `ApplicationExitInfo.REASON_*` 1–16（含 API 30 的 `PACKAGE_STATE_CHANGE`/`PACKAGE_UPDATED`），更晚的原因码记为 `UNKNOWN`。
 
 V3 且 `collectExitInfo=true` 时默认使用当前进程的系统摘要槽，启动写入一次，模块停止/撤回同意时尝试清空。身份摘要编码失败（任一字段无法完整容纳 128 字节）时，启动阶段会清除槽内过期的本进程旧值以防未来退出被错误归属，但 SDK 不声明槽位所有权，停止阶段不再二次写入。宿主已有其他组件使用该槽时，必须通过新增 overload 关闭 SDK 写入：
 

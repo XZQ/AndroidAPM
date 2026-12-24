@@ -135,4 +135,27 @@ class OtelSpanExporterTest {
         )
         assertEquals("OK", OtelSpanExporter.toSpanData(infoEvent)!!["status"])
     }
+
+    /** 非有限数值不是合法 OTel attribute，必须降级为字面字符串而不是丢弃或直传。 */
+    @Test
+    fun nonFiniteFieldAttributes_keepLexicalForm() {
+        val event = ApmEvent(
+            module = "memory", name = "leak",
+            kind = ApmEventKind.ALERT, severity = ApmSeverity.WARN,
+            fields = mapOf(
+                "finite" to 1.5,
+                "nan" to Double.NaN,
+                "infinity" to Double.POSITIVE_INFINITY,
+                "negative_infinity_float" to Float.NEGATIVE_INFINITY
+            )
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        val attrs = OtelSpanExporter.toSpanData(event)!!["attributes"] as Map<String, Any>
+
+        assertEquals(1.5, attrs["apm.field.finite"])
+        assertEquals("NaN", attrs["apm.field.nan"])
+        assertEquals("Infinity", attrs["apm.field.infinity"])
+        assertEquals("-Infinity", attrs["apm.field.negative_infinity_float"])
+    }
 }

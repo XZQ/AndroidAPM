@@ -79,7 +79,7 @@ batch ID 对相同有序 event set 跨重试稳定：
 )))
 ```
 
-`maxUploadBatchBytes` 默认 1 MiB、绝对上限 4 MiB，针对 gzip 前的完整 envelope。uploader 按真实编码字节拆成物理 batch；单事件超预算时不打开连接，durable outbox 保留该事件。任一较早物理 batch 已 ACK 而后续 batch 失败时，逻辑 claim 仍可能整组重发，服务端必须继续按 `(tenant_id,event_id)` 去重。
+`maxUploadBatchBytes` 默认 1 MiB、绝对上限 4 MiB（strict 允许 64 KiB–4 MiB），针对 gzip 前的完整 envelope。uploader 按真实编码字节拆成物理 batch；单事件超预算时不打开连接，durable outbox 保留该事件。任一较早物理 batch 已 ACK 而后续 batch 失败时，逻辑 claim 仍可能整组重发，服务端必须继续按 `(tenant_id,event_id)` 去重。
 
 ### 历史 outbox 升级策略（2026-09-07）
 

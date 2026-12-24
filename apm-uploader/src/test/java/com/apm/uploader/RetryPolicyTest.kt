@@ -27,21 +27,21 @@ class RetryPolicyTest {
         assertEquals(0L, policy.delayForAttempt(-1))
     }
 
-    /** 第一次重试延迟 = baseDelay * multiplier^1 = 1000 * 2 = 2000。 */
+    /** 第一次重试延迟 = baseDelay * multiplier^(1-1) = 1000 * 1 = 1000。 */
     @Test
     fun `delayForAttempt calculates first retry correctly`() {
         val policy = RetryPolicy(baseDelayMs = 1000L, backoffMultiplier = 2.0f)
         assertEquals(1000L, policy.delayForAttempt(1))
     }
 
-    /** 第二次重试延迟 = baseDelay * multiplier^2 = 1000 * 4 = 4000。 */
+    /** 第二次重试延迟 = baseDelay * multiplier^(2-1) = 1000 * 2 = 2000。 */
     @Test
     fun `delayForAttempt calculates second retry correctly`() {
         val policy = RetryPolicy(baseDelayMs = 1000L, backoffMultiplier = 2.0f)
         assertEquals(2000L, policy.delayForAttempt(2))
     }
 
-    /** 第三次重试延迟 = baseDelay * multiplier^3 = 1000 * 8 = 8000。 */
+    /** 第三次重试延迟 = baseDelay * multiplier^(3-1) = 1000 * 4 = 4000。 */
     @Test
     fun `delayForAttempt calculates third retry correctly`() {
         val policy = RetryPolicy(baseDelayMs = 1000L, backoffMultiplier = 2.0f)
@@ -52,7 +52,7 @@ class RetryPolicyTest {
     @Test
     fun `delayForAttempt is capped by maxDelayMs`() {
         val policy = RetryPolicy(baseDelayMs = 1000L, backoffMultiplier = 2.0f, maxDelayMs = 5000L)
-        // 第 3 次: 8000 > 5000，应被截断
+        // 第 4 次: 1000 * 2^3 = 8000 > 5000，应被截断
         assertEquals(5000L, policy.delayForAttempt(4))
         // 第 10 次: 更大，仍被截断
         assertEquals(5000L, policy.delayForAttempt(10))
@@ -62,9 +62,9 @@ class RetryPolicyTest {
     @Test
     fun `delayForAttempt with custom multiplier`() {
         val policy = RetryPolicy(baseDelayMs = 500L, backoffMultiplier = 1.5f)
-        // attempt 1: 500 * 1.5 = 750
+        // attempt 1: 500 * 1.5^0 = 500
         assertEquals(500L, policy.delayForAttempt(1))
-        // attempt 2: 500 * 1.5^2 = 500 * 2.25 = 1125
+        // attempt 2: 500 * 1.5^1 = 750
         assertEquals(750L, policy.delayForAttempt(2))
     }
 

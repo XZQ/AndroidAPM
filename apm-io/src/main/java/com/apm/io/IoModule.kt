@@ -16,9 +16,9 @@ import java.io.OutputStream
  * 监控主线程文件读写操作，检测耗时 IO 和大文件操作。
  *
  * 监控策略：
- * 1. 主线程 IO 耗时检测：记录主线程上所有文件操作的耗时
+ * 1. 主线程 IO 耗时检测：记录经包装流或可选 Native PLT Hook 观测到的文件操作耗时（任意 Java 流不会被全局拦截）
  * 2. 大 buffer 检测：单次读写超过阈值触发告警
- * 3. 通过代理 InputStream/OutputStream 的方式 hook IO 操作
+ * 3. 通过显式包装 InputStream/OutputStream（可选 xhook Native 路径）观测 IO 操作
  *
  * 使用方式（外部调用）：
  * ```kotlin

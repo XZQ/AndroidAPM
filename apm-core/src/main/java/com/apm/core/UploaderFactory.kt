@@ -86,6 +86,9 @@ internal object UploaderFactory {
      * 基于 endpoint 和配置构建默认 uploader。
      * 传入完整配置以支持序列化格式选择。
      *
+     * Scheme matching is case-insensitive because RFC 3986 scheme names are case-insensitive and
+     * the strict endpoint validator in [validateForRuntime] already accepts any case.
+     *
      * @param endpoint 上传地址
      * @param config APM 全局配置
      * @param uploaderLogger uploader 内部日志实现
@@ -93,7 +96,8 @@ internal object UploaderFactory {
      */
     private fun createDefaultUploader(endpoint: String, config: ApmConfig, uploaderLogger: UploaderLogger): ApmUploader {
         return when {
-            endpoint.startsWith(HTTP_PREFIX) || endpoint.startsWith(HTTPS_PREFIX) -> HttpApmUploader(
+            endpoint.startsWith(HTTP_PREFIX, ignoreCase = true) ||
+                endpoint.startsWith(HTTPS_PREFIX, ignoreCase = true) -> HttpApmUploader(
                 endpoint = endpoint,
                 endpointProvider = createEndpointProvider(config),
                 headers = config.httpHeaders,
@@ -104,7 +108,7 @@ internal object UploaderFactory {
                 resourceContext = config.resourceContext,
                 maxBatchBytes = config.maxUploadBatchBytes
             )
-            endpoint.startsWith(LOGCAT_PREFIX) -> LogcatApmUploader(endpoint = endpoint)
+            endpoint.startsWith(LOGCAT_PREFIX, ignoreCase = true) -> LogcatApmUploader(endpoint = endpoint)
             else -> DiscardingApmUploader(uploaderLogger)
         }
     }

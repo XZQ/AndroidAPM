@@ -50,6 +50,20 @@ internal class MemorySampleScheduler(private val sampleAction: () -> Unit) {
         }
     }
 
+    /**
+     * 在采样线程上立即执行一次即时采样。
+     * 系统 onTrimMemory/onLowMemory 回调运行在主线程，而 PSS 采集耗时 5~20ms，不能同步执行。
+     *
+     * @param action 即时采样动作，通常携带本次触发原因
+     */
+    fun captureNow(action: () -> Unit) {
+        try {
+            executor.execute(action)
+        } catch (_: RejectedExecutionException) {
+            // stop() 之后到达的系统回调直接丢弃，绝不让异常经系统回调抛到宿主主线程
+        }
+    }
+
     /** 停止调度器，取消任务并关闭执行器。 */
     fun stop() {
         future?.cancel(false)

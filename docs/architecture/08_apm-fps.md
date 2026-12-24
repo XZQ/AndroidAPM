@@ -1,6 +1,6 @@
 # apm-fps 模块
 
-> 同步日期：2026-09-07｜模块名：`fps`
+> 同步日期：2026-12-24｜模块名：`fps`
 
 ## 目的与入口
 
@@ -39,7 +39,7 @@ Activity lifecycle 与传入主线程 Handler 的 FrameMetrics listener 都在�
 ## 边界
 
 - 这是应用 View/Window 帧近似，不是系统级 FrameTimeline/SurfaceFlinger 全链。
-- FrameMetrics 空闲间隔只影响 render rate，不记为 dropped/jank/frozen，也不单凭低 render rate 告警；`jankThresholdMs`/低 FPS 阈值适用于连续 Choreographer fallback，真实渲染 jank 使用平台 deadline。
+- FrameMetrics 空闲间隔只影响 render rate，不记为 dropped/jank/frozen，也不单凭低 render rate 告警；`jankThresholdMs`/低 FPS 阈值适用于连续 Choreographer fallback，且只有相对 VSync 周期确实丢帧（`dropped > 0`）并达到 `jankThresholdMs` 的间隔才计 jank——稳定的 60 Hz 帧间隔（16.67 ms，截断为 16 ms）不会被 16 ms 阈值误判；真实渲染 jank 使用平台 deadline。
 - 采集源切换时清空窗口，避免把切换/空闲区间混进连续回调统计。
 - FrameMetrics 受 API/OEM 支持影响，失败时 Choreographer 路径继续工作。
 

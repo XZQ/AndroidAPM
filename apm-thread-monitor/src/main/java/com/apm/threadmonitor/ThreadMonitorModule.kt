@@ -8,6 +8,7 @@ import com.apm.core.diagnostics.HostIntegrationPoint
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -17,10 +18,11 @@ import java.util.concurrent.TimeUnit
  * 定期扫描所有线程，检测线程数量膨胀、同名线程泄漏、死锁等异常。
  *
  * 监控策略：
- * 1. 定期获取所有线程快照
+ * 1. 定期获取所有线程的数量/名称/状态快照（不抓取全线程堆栈）
  * 2. 统计线程总数，超过阈值告警
  * 3. 按 thread name 分组，同名线程过多告警（可能泄漏）
- * 4. 检测 BLOCKED 状态线程（可能死锁）
+ * 4. 检测连续处于 BLOCKED 状态的线程（可能死锁），仅为这些线程抓取堆栈
+ * 5. 监控宿主显式注册的 ThreadPoolExecutor 的队列积压/饱和（不自动 hook）
  */
 class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonitorConfig()) : ApmModule {
 
@@ -42,8 +44,9 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
     /**
      * Consecutive BLOCKED sample counts keyed by thread id（不持有 Thread 强引用）。
      * 瞬时锁竞争不是死锁：只有连续多个采样周期仍 BLOCKED 的线程才告警。
+     * 采样线程写入、停止线程在 shutdownNow 之后 clear，因此必须是并发容器。
      */
-    private val blockedStreaks = HashMap<Long, Int>()
+    private val blockedStreaks = ConcurrentHashMap<Long, Int>()
 
     override fun onInitialize(context: ApmContext) {
         apmContext = context
@@ -103,6 +106,7 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
      *
      * @param name stable name included in telemetry
      * @param executor host-owned executor
+     * @throws IllegalArgumentException 名称为空白时抛出
      */
     fun registerThreadPool(name: String, executor: ThreadPoolExecutor) {
         threadPools.register(name, executor)
@@ -289,9 +293,6 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
         private const val FIELD_MAX_POOL_SIZE = "maxPoolSize"
         /** Field: completed task count. */
         private const val FIELD_COMPLETED_TASKS = "completedTaskCount"
-
-        /** 行分隔符。 */
-        private const val LINE_SEPARATOR = "\n"
 
         /** Background scanner thread name. */
         private const val THREAD_NAME = "apm-thread-monitor"

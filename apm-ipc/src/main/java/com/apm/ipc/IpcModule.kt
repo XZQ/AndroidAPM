@@ -76,11 +76,15 @@ class IpcModule(private val config: IpcConfig = IpcConfig()) : ApmModule {
         try {
             return block()
         } finally {
-            // Completion is recorded even when the application call throws;
-            // the original exception continues to the caller.
+            // Completion is recorded even when the application call throws; telemetry failure
+            // must never replace the application's own result or exception.
             val durationMs = (ApmClock.monotonicTimeNanos() - startedAtNanos)
                 .coerceAtLeast(0L) / NANOS_PER_MILLISECOND
-            onBinderCallComplete(interfaceName, methodName, durationMs)
+            try {
+                onBinderCallComplete(interfaceName, methodName, durationMs)
+            } catch (error: Exception) {
+                Apm.recordInternalError(ERROR_CALLBACK, error)
+            }
         }
     }
 
@@ -155,6 +159,9 @@ class IpcModule(private val config: IpcConfig = IpcConfig()) : ApmModule {
     companion object {
         /** 模块名。 */
         private const val MODULE_NAME = "ipc"
+
+        /** Payload-free internal error tag for a telemetry callback failure. */
+        private const val ERROR_CALLBACK = "ipc_callback"
 
         /** 慢 Binder 调用事件。 */
         private const val EVENT_SLOW_BINDER = "slow_binder_call"

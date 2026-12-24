@@ -152,7 +152,9 @@ object DefaultSanitizationRules {
     /**
      * URL token 参数脱敏规则。
      *
-     * 匹配 URL query 中的 token/session/key/api_key 等敏感参数。
+     * 匹配 URL query 中的 token/session/api_key/secret/access_token/auth/credential 等敏感参数，
+     * 以及 secret_key/private_key/access_key/appkey/sign_key/encryption_key/client_key 这类
+     * 复合密钥参数名（裸 `key=` 及其 `monkey=`/`hotkey=` 之类后缀不是敏感参数，不处理）。
      * 脱敏策略：将值替换为 ***。
      *
      * 示例：?token=abc123&user=test → ?token=***&user=test
@@ -200,8 +202,13 @@ object DefaultSanitizationRules {
     /** 18 位身份证号：1-9 开头，6 位地区码 + 8 位生日 + 3 位序号 + 1 位校验。 */
     private const val ID_CARD_PATTERN = """(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)"""
 
-    /** URL 敏感参数名模式：token、session、key、secret、api_key、access_token 等。 */
-    private const val URL_TOKEN_PATTERN = """(?i)(?:token|session[_-]?id?|api[_-]?key|secret|access[_-]?token|auth|credential)=[^&\s#]+"""
+    /**
+     * URL 敏感参数名模式：token、session、api_key、secret、access_token、auth、credential，
+     * 以及带限定前缀的复合密钥名（secret_key、private_key、access_key、appkey、sign_key、
+     * encryption_key、client_key）。裸 `key=` 及其非密钥后缀（monkey/hotkey 等）不匹配。
+     */
+    private const val URL_TOKEN_PATTERN =
+        """(?i)(?:token|session[_-]?id?|api[_-]?key|secret|access[_-]?token|auth|credential|(?:secret|private|access|app|sign|encryption|client)[_-]?key)=[^&\s#]+"""
 
     /** URL 密码参数名模式。 */
     private const val URL_PASSWORD_PATTERN = """(?i)(?:password|passwd|pwd)=[^&\s#]+"""

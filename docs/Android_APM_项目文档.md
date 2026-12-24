@@ -56,7 +56,7 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 | 项目 | 当前值 |
 |---|---|
 | 分支 | `develop` |
-| runtime tip | 使用 `git log --oneline -n 10` 查看；远程配置实现与本文档同一交付提交 |
+| runtime tip | 使用 `git log --oneline -n 10` 查看 |
 | root Gradle subproject | 25 |
 | included build | 2：`apm-plugin`、`build-logic` |
 | 总构建单元 | 27 |
@@ -112,9 +112,9 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 | `apm-trace` | 手动 Span/Trace API，结束后通过 `Apm.emit` 上报 |
 | `apm-otel-exporter` | 输出 OTel-compatible Span/Metric/Log Map；不负责 SDK/网络发送 |
 | `apm-plugin` | AGP instrumentation + ASM slow-method 插桩 |
-| `build-logic` | Android library convention plugin |
+| `build-logic` | Android library convention plugin（compileSdk/minSdk/Java）+ `com.apm.release-publish` 发布策略 |
 | `apm-sample-app` | 演示 15 个监控模块、`apm-trace`/`apm-otel-exporter` 与宿主显式接线。默认输出 `logcat://sample`，可配置 Strict V3 发送到测试 Collector。 |
-| `apm-benchmark` | 非发布双层性能门：AndroidX codec/SQLite 固定预算 + sample-App 启动/主线程/CPU/PSS/功耗/磁盘/热/24h/72h 离线重启 campaign |
+| `apm-benchmark` | 非发布双层性能门：AndroidX codec/SQLite/Dispatcher 固定预算 + sample-App 启动/主线程/CPU/PSS/功耗/磁盘/热/24h/72h 离线重启 campaign |
 
 ## 五、统一事件模型
 
@@ -274,7 +274,7 @@ SDK 自诊断与普通 APM 事件是两个故障域：`ApmLogger` 继续输出 L
 
 ## 十一、构建与发布
 
-2026-11-22 将项目的 Gradle daemon、测试工具链和 Java/Kotlin 字节码目标迁移至 JDK 21，并将 AGP 升级到 9.5.2。Android Studio Sync、全模块 Debug 构建、benchmark Release 与 AndroidTest Kotlin 编译通过。样例 APK 元数据记录 AGP 9.5.2，已核验 Debug AAR 中的实现类为 Java 21 字节码。
+2026-11-22 将项目的 Gradle daemon、测试工具链和 Java/Kotlin 字节码目标迁移至 JDK 21，并将 AGP 升级到 9.5.2。该轮记录了 Android Studio Sync、全模块 Debug 构建、benchmark Release 与 AndroidTest Kotlin 编译通过，样例 APK 元数据记录 AGP 9.5.2，并核验 Debug AAR 中的实现类为 Java 21 字节码；该轮的逐项命令输出未单独留存，自 2026-11-30 起的完整门禁均在 JDK 21 下执行并记录在 [历史验证记录](HISTORICAL_VERIFICATION.md)。
 
 Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件也受 Gradle 依赖校验约束。2026-11-22 对照 Maven Central 与 Google Maven 官方原件核对 SHA-256 后，将本次同步所需的校验和登记到根 `gradle/verification-metadata.xml`，并在 Android Studio 重跑完整同步通过。新增缺失记录前，应查看 Gradle 校验报告并确认本机缓存与官方原件一致。
 
@@ -284,7 +284,7 @@ Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件�
 
 ## 十二、测试策略
 
-132 个测试/benchmark 文件（1016 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 61 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/无锁占用释放与有界并发准入回归/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、4xx 安全 JSON 错误码提取、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口与缺失 `libxhook.so` 预期降级、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
+132 个测试/benchmark 文件（1023 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 61 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/无锁占用释放与有界并发准入回归/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、4xx 安全 JSON 错误码提取、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口与缺失 `libxhook.so` 预期降级、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
 
 测试通过不能代替以下验证：
 

@@ -169,18 +169,21 @@ class CpuJiffiesSampler(
          *
          * 第二列 `(comm)` 允许包含空格和括号（如 `(AsyncTask #1)`），因此必须定位最后一个 `)`
          * 之后再按空格切分，避免进程名含空格导致后续列整体偏移。
+         *
+         * @return jiffies 总数；格式不合法时返回 null，调用方按读取失败跳过该窗口，
+         *   避免 0 基准让下一次采样把整个进程生命期的 jiffies 当作区间增量而误报高 CPU
          */
-        internal fun parseProcStatJiffies(statLine: String): Long {
+        internal fun parseProcStatJiffies(statLine: String): Long? {
             val commEnd = statLine.lastIndexOf(')')
             if (commEnd < 0 || commEnd + 2 >= statLine.length) {
-                return 0L
+                return null
             }
             val fieldsAfterComm = statLine.substring(commEnd + 2).trim().split(' ')
             if (fieldsAfterComm.size <= POST_COMM_STIME_INDEX) {
-                return 0L
+                return null
             }
-            val utime = fieldsAfterComm[POST_COMM_UTIME_INDEX].toLongOrNull() ?: 0L
-            val stime = fieldsAfterComm[POST_COMM_STIME_INDEX].toLongOrNull() ?: 0L
+            val utime = fieldsAfterComm[POST_COMM_UTIME_INDEX].toLongOrNull() ?: return null
+            val stime = fieldsAfterComm[POST_COMM_STIME_INDEX].toLongOrNull() ?: return null
             return utime + stime
         }
 

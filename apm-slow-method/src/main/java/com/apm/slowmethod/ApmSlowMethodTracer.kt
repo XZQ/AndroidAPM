@@ -104,7 +104,7 @@ object ApmSlowMethodTracer {
      * ASM 插桩注入：方法入口调用。
      * 记录当前方法的进入时间戳。
      *
-     * @param methodSignature 方法签名（格式：className#methodName）。
+     * @param methodSignature 方法签名（格式：className#methodName+descriptor，由 ASM 插件生成）。
      */
     @JvmStatic
     fun methodEnter(methodSignature: String) {
@@ -118,7 +118,7 @@ object ApmSlowMethodTracer {
      * ASM 插桩注入：方法出口调用。
      * 计算方法耗时，超阈值上报，同时更新热点统计。
      *
-     * @param methodSignature 方法签名（格式：className#methodName）。
+     * @param methodSignature 方法签名（格式：className#methodName+descriptor，由 ASM 插件生成）。
      */
     @JvmStatic
     fun methodExit(methodSignature: String) {

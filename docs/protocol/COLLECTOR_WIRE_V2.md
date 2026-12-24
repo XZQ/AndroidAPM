@@ -87,7 +87,7 @@ Collector 必须按 `type` 解析，不得猜测字符串类型。未知 type �
 - `maxUploadBatchBytes` 默认 1 MiB，绝对上限 4 MiB。
 - 预算针对 gzip 前的完整 protobuf envelope 字节数，包含 resource 和 envelope 开销。
 - uploader 按实际编码结果拆成多个物理 batch，每个物理 batch 独立 ACK。
-- strict 要求该预算至少比 `maxEventPayloadBytes` 多 16 KiB envelope headroom。
+- strict 要求该预算在 64 KiB–4 MiB 内，且至少比 `maxEventPayloadBytes` 多 16 KiB envelope headroom。
 - 单事件 envelope 超预算时，在打开网络连接前失败，返回未接受；durable outbox 保留并按既有 retry/prune 策略处理。
 
 如果前一物理 batch 已 ACK、后一 batch 失败，调用方仍返回失败，outbox 会重发整个逻辑 claim。Collector 必须按 `event_id` 去重，因此语义仍为 acknowledged at-least-once。

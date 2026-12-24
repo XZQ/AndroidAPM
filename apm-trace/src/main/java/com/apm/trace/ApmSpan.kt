@@ -96,10 +96,12 @@ class ApmSpan internal constructor(
      * @return this，支持链式调用
      */
     fun setAttribute(key: String, value: String): ApmSpan {
-        // 超出上限时移除最旧的属性
-        if (attributes.size >= config.maxAttributes && !attributes.containsKey(key)) {
-            val oldest = attributes.keys.first()
-            attributes.remove(oldest)
+        // 超出上限时移除最旧的属性；上限不为正时忽略新属性，避免空表 first() 抛出异常
+        if (!attributes.containsKey(key) && attributes.size >= config.maxAttributes) {
+            if (config.maxAttributes <= 0) {
+                return this
+            }
+            attributes.remove(attributes.keys.first())
         }
         attributes[key] = value
         return this

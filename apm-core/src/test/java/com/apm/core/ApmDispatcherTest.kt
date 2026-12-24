@@ -29,23 +29,25 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class ApmDispatcherTest {
 
-    /** shutdown 之后的事件应被直接忽略。 */
+    /** shutdown 之后的事件应被同步拒绝并计入 DISPATCHER_SHUTDOWN 丢弃，而不是排空后静默消失。 */
     @Test
     fun `dispatch ignores events after shutdown`() {
         val store = RecordingStore()
         val uploader = RecordingUploader()
+        val selfMonitor = SdkSelfMonitor()
         val dispatcher = ApmDispatcher(
             store = store,
             uploader = uploader,
             logger = RecordingLogger()
         )
+        dispatcher.selfMonitor = selfMonitor
 
         dispatcher.shutdown()
         dispatcher.dispatch(createEvent(name = "after_shutdown"))
-        Thread.sleep(WAIT_BRIEFLY_MS)
 
         assertTrue(store.events.isEmpty())
         assertTrue(uploader.events.isEmpty())
+        assertEquals(1L, selfMonitor.getDropCount(SdkDropReason.DISPATCHER_SHUTDOWN))
     }
 
     /** 正常关闭前的事件仍应被处理。 */
@@ -829,8 +831,6 @@ class ApmDispatcherTest {
     companion object {
         /** Capacity drops returned by the fixed-result store. */
         private const val CAPACITY_EVICTION_COUNT = 3
-        /** 异步断言前的短暂等待。 */
-        private const val WAIT_BRIEFLY_MS = 100L
 
         /** 等待异步上传完成的超时秒数；与 consent lifecycle 测试保持同一量级，
          *  为全量门禁并发执行时的线程调度留出余量。 */

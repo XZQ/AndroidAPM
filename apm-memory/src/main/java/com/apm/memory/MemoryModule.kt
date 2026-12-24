@@ -79,13 +79,13 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     /** Native Heap 监控器。 */
     private var nativeHeapMonitor: NativeHeapMonitor? = null
 
-    /** 系统内存回调：onTrimMemory / onLowMemory。 */
+    /** 系统内存回调：onTrimMemory / onLowMemory。回调来自主线程，采样一律转交采样线程。 */
     private val trimCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
         /** 系统低内存回调，触发一次即时采样。 */
         override fun onLowMemory() {
-            captureOnce(REASON_LOW_MEMORY)
+            captureInBackground(REASON_LOW_MEMORY)
         }
 
         /** onTrimMemory 回调，高危级别触发即时采样。 */
@@ -99,8 +99,18 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
                 level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
                 level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
             ) {
-                captureOnce("$REASON_TRIM_MEMORY_PREFIX$level")
+                captureInBackground("$REASON_TRIM_MEMORY_PREFIX$level")
             }
+        }
+    }
+
+    /**
+     * 把系统内存回调触发的采样转交采样线程。
+     * PSS/proc 采集耗时 5~20ms，在低内存时的主线程同步执行会直接加重卡顿。
+     */
+    private fun captureInBackground(reason: String) {
+        if (::scheduler.isInitialized) {
+            scheduler.captureNow { captureOnce(reason) }
         }
     }
 

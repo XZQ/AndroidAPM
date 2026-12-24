@@ -21,7 +21,12 @@ internal object StoragePriorityMapper {
         return event.priority.value
     }
 
-    /** Maps one persisted numeric value back to a known priority, or null for corrupt input. */
+    /**
+     * Maps one persisted numeric value back to a known priority, or null for corrupt input.
+     *
+     * Uses the cached [ApmPriority.entries] list because this runs per evicted row inside the
+     * trim/prune cursor loops and `values()` would clone the array on every call.
+     */
     fun fromStoredValue(value: Int): ApmPriority? =
-        ApmPriority.values().firstOrNull { priority -> priority.value == value }
+        ApmPriority.entries.firstOrNull { priority -> priority.value == value }
 }

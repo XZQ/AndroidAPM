@@ -1,6 +1,6 @@
 # AndroidAPM 公共 API 兼容策略
 
-> 同步日期：2026-12-19｜当前 SDK 版本：0.2.0
+> 同步日期：2026-12-24｜当前 SDK 版本：0.2.0
 
 ## 目标与范围
 
@@ -115,7 +115,7 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 | 模块 | 已弃用声明 | 迁移目标 |
 |---|---|---|
 | apm-core | `ProcessModuleFilter.filterModulesForProcess` | 逐模块调用 `shouldRunInCurrentProcess(moduleName, processName, strategy, customMapping)` |
-| apm-core | `StackFingerprinter.check` / `checkAt` / `StackFingerprinter.DedupResult` | 直接调用 `fingerprintOf` 并由调用方持有窗口去重状态 |
+| apm-core | `StackFingerprinter.check` / `StackFingerprinter.DedupResult` | 无公开替代：运行时重复 ALERT 已由 `EventAggregator` 的增量摘要处理（内部经 `fingerprintOf` 生成键），宿主无需自行去重 |
 | apm-io | `NativeIoHook.IoSession` | 不再公开会话类型；wrapper 路径不依赖该类型，Native 会话由 fd table 内部管理 |
 
 **新增 ABI（additive，二进制兼容）**：

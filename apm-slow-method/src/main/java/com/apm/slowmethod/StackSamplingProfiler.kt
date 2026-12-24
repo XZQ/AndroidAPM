@@ -149,7 +149,7 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
     private fun captureMainThreadStack() {
         val mainThread = Looper.getMainLooper().thread
         val stackTrace = mainThread.stackTrace
-        // 遍历堆栈元素，跳过前几个系统方法
+        // 遍历堆栈元素，跳过所有系统/框架类帧，只保留宿主代码
         for (element in stackTrace) {
             val signature = "${element.className}.${element.methodName}"
             // 跳过系统类

@@ -50,7 +50,7 @@ class TraceConfigTest {
         assertFalse(span.isFinished)
     }
 
-    /** 超时分支：deadline 已过时 end 仍安全收尾，不抛异常。 */
+    /** 超时分支：deadline 已过时 end 仍安全收尾，并经属性写入 timeout=true。 */
     @Test
     fun span_maxDurationTimeout_endStillCompletes() {
         ApmTrace.config = TraceConfig(
@@ -65,15 +65,16 @@ class TraceConfigTest {
 
         assertTrue(span.isFinished)
         assertTrue(span.durationMs >= 0L)
+        assertEquals("true", span.reportFields()["attr_timeout"])
     }
 
-    /** 无超时限制（maxSpanDurationMs=0）时不启用超时标记。 */
+    /** 无超时限制（maxSpanDurationMs=0）时不写入超时标记。 */
     @Test
     fun span_zeroMaxDuration_neverTimesOut() {
         val span = ApmTrace.span("no_timeout_test").start()
-        Thread.sleep(2L)
         span.end()
 
         assertTrue(span.isFinished)
+        assertFalse(span.reportFields().containsKey("attr_timeout"))
     }
 }

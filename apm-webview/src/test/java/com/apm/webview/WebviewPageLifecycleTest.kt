@@ -3,7 +3,6 @@ package com.apm.webview
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import com.apm.core.Apm
 import com.apm.core.ApmConfig
 import com.apm.core.ApmContext

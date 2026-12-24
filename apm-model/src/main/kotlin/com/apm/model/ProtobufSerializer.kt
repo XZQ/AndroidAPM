@@ -32,11 +32,13 @@ object ProtobufSerializer {
      * - 7: thread_name (string)
      * - 8: scene (string, optional)
      * - 9: foreground (bool, optional)
-     * - 10: fields (map<string,string>)
+     * - 10: fields (map<string,string>，仅旧版独立消息)
      * - 11: global_context (map<string,string>)
      * - 12: extras (map<string,string>)
      * - 13: priority (string enum)
      * - 14: event_id (string)
+     * - 15: typed_fields (map<string,ApmTypedValue>，版本化 envelope)
+     * - 16: occurrence (message，仅 V3；V2 不得设置)
      *
      * @param event 要序列化的 APM 事件
      * @return protobuf 编码的字节数组
@@ -115,7 +117,6 @@ object ProtobufSerializer {
             writer.writeMessage(FIELD_OCCURRENCE, serializeOccurrence(requireNotNull(event.occurrence)))
         }
 
-        writer.flush()
         return buffer.toByteArray()
     }
 
@@ -131,7 +132,6 @@ object ProtobufSerializer {
         for (frame in occurrence.nativeFrames) {
             writer.writeMessage(OCCURRENCE_NATIVE_FRAMES, serializeNativeFrame(frame))
         }
-        writer.flush()
         return buffer.toByteArray()
     }
 
@@ -144,7 +144,6 @@ object ProtobufSerializer {
         writer.writeString(NATIVE_FRAME_MODULE_NAME, frame.moduleName)
         writer.writeInt64(NATIVE_FRAME_RELATIVE_PC, frame.moduleRelativePc)
         frame.loadBias?.let { writer.writeInt64(NATIVE_FRAME_LOAD_BIAS, it) }
-        writer.flush()
         return buffer.toByteArray()
     }
 

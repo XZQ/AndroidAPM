@@ -12,13 +12,13 @@
 
 2026-08-24 审查修复补齐两个所有权/并发边界：SQLite 除行数缓存外持久跟踪 `sqlite_sequence` 插入水位，因此另一 store 删除小行、插入大行且总行数不变时仍会重建 payload 字节真值；容量淘汰从事务内真值计算最终缓存，不从可能漂移的旧缓存扣减。公开 `PiiSanitizer.sanitize` 对 clean mutable map 也返回隔离快照，dispatcher 仅对入队时已冻结所有权的事件使用内部共享快路径；首个变化值不会被自定义规则执行两次，超长字段名和动态 module/name 只计算、不进入长期缓存。
 
-2026-09-07 审查修复已覆盖上传取消/退出证据、不可被 signal 打断的退避、V3 不兼容行单独处置、不可变字段快照/未知对象拒绝、邮箱线性扫描、保留发生身份与维度的数值聚合、FrameMetrics idle 误报和 OkHttp route 重试最终状态。升级策略明确：无 occurrence 的历史行在内置 SQLite + strict V3 路径按 owner discard 并计数，不补当前身份、不降级协议；自定义旧 store 保留拒绝行自己的 retry/TTL 策略。详见 `docs/Android_APM_项目文档.md` 的本轮修复说明。
+2026-09-07 审查修复已覆盖上传取消/退出证据、不可被 signal 打断的退避、V3 不兼容行单独处置、不可变字段快照/未知对象拒绝、邮箱线性扫描、保留发生身份与维度的数值聚合、FrameMetrics idle 误报和 OkHttp route 重试最终状态。升级策略明确：无 occurrence 的历史行在内置 SQLite + strict V3 路径按 owner discard 并计数，不补当前身份、不降级协议；自定义旧 store 保留拒绝行自己的 retry/TTL 策略。逐项证据见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-09-07 条目。
 
 本轮最终验证（2026-12-19，JDK 21）：`python tools/verify_ci.py` 完整通过；强制重跑 Android 127 suites / 928 tests、model 5 suites / 65 tests、独立 plugin 1 suite / 23 tests（共 133 suites / 1016 JUnit tests）及 61 项 Python 测试（16 release verifier + 45 benchmark/device-lab），全部 0 failures/errors/skipped。根与 plugin API check、24 份基线、四组严格依赖元数据（668/412/383/310，依赖已刷新到 lifecycle 2.11.1 / fragment 1.9.2 / appcompat 1.8.0 / Robolectric 4.18.1 / Gson 2.15.0 / Tink 1.24.0 / ASM 9.11.1）、本地候选 25 坐标（22 AAR / 26 JAR / 25 POM）以及独立 Maven consumer `--refresh-dependencies clean assembleDebug`（含 ASM 插桩）与 40 份文档检查全绿。真机验证记录（Xiaomi `22041216UC` Android 14 `modern-api34-36`）：clean `67ee0f9` 完成 Schema-v3 `smoke-api34` 与 63.4s `ScenarioDriverTest` 15 模块实操采集；上轮修复后完成示例 Debug/AndroidTest APK、Native `apm-io` CMake 重编译与冷启 Logcat 校验（`io_native_install` 内部错误与空队列 `Dispatcher admission busy` 丢包均已消除），真机微基准与锁屏后 UI 用例因 HyperOS OEM 权限/锁屏门禁保留外部待办。这不是外部 Maven 发布或 24h/72h/生产 PostgreSQL/TLS/SigNoz 验收。
 
 ## 事实源
 
-2026-09-12 八项审查修复已分别验证；本轮新增历史退出语义：历史 app_exit 保留系统记录的退出时间/进程，使用退出前写入平台摘要的完整 occurrence，不绑定当前 release。摘要最多 128 字节，五字段不能完整容纳或历史摘要不可验证时，strict V3 在入队前明确丢弃并计入 HISTORICAL_OCCURRENCE_UNAVAILABLE，同时推进处理水位，不伪造身份或降级 V2。新增 CrashModule(CrashConfig, Boolean) overload 可关闭平台摘要写入/清理；原 CrashConfig constructor/copy/component 保持。模块 stop/撤回仅尝试清当前进程摘要，不能删除 OS 已保留的退出记录。后台 trace 读取与最终交接受会话取消门禁约束，原 context 不会进入新 init。 完整源码与逐项验证见主项目文档；本轮整合门禁已通过，结果见本文开头。
+2026-09-12 八项审查修复已分别验证；本轮新增历史退出语义：历史 app_exit 保留系统记录的退出时间/进程，使用退出前写入平台摘要的完整 occurrence，不绑定当前 release。摘要最多 128 字节，五字段不能完整容纳或历史摘要不可验证时，strict V3 在入队前明确丢弃并计入 HISTORICAL_OCCURRENCE_UNAVAILABLE，同时推进处理水位，不伪造身份或降级 V2。新增 CrashModule(CrashConfig, Boolean) overload 可关闭平台摘要写入/清理；原 CrashConfig constructor/copy/component 保持。模块 stop/撤回仅尝试清当前进程摘要，不能删除 OS 已保留的退出记录。后台 trace 读取与最终交接受会话取消门禁约束，原 context 不会进入新 init。逐项验证见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-09-12 条目。
 
 1. 当前源码/构建文件
 2. 当前测试与构建输出
@@ -50,7 +50,7 @@
 
 主构建、两个 included build 和独立 Maven consumer 都使用 JDK 21 运行 Gradle daemon 和编译测试。Java/Kotlin 发布制品使用 Java 21 字节码。
 
-远程配置里程碑的源码和文档位于同一交付提交；不要在交接文档内固化会立即过期的“最新提交号”，使用 Git 历史判断实际 tip。
+不要在交接文档内固化会立即过期的“最新提交号”，使用 Git 历史判断实际 tip。
 
 ## 30 秒运行时理解
 

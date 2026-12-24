@@ -1,6 +1,6 @@
 # apm-network 模块
 
-> 同步日期：2026-12-19｜模块名：`network`
+> 同步日期：2026-12-24｜模块名：`network`
 
 ## 目的与接入
 
@@ -47,6 +47,8 @@ OkHttp 的中间 `connectFailed` 仅表示一次 route attempt 失败，最终 `
 - DNS/TCP/TLS/request headers/request body/response headers/response body
 - success/error/slow request
 - 固定窗口聚合：进程生命周期内的累计总数、成功数、失败数、平均耗时和最大耗时。计数器不随窗口重置，聚合事件是快照而不是区间增量，消费方不能把相邻两次 `network_aggregate` 相加
+- `network_phase` 仅在 `totalMs >= slowThresholdMs` 或调用失败时发出；其 URL 固定截断为 500 字符（独立于 `maxPayloadSize`），`tcpMs` 为 connectStart→connectEnd，内含 TLS 握手时间
+- 手动 `onRequestComplete` 与拦截器路径的负耗时/负长度按 0 计：时钟回拨或未知长度（`contentLength()` 为 -1 的 chunked/streaming body）不会污染累计值
 
 事件：`network_request`, `network_error`, `network_aggregate`, `network_phase`。
 
@@ -55,7 +57,8 @@ OkHttp 的中间 `connectFailed` 仅表示一次 route attempt 失败，最终 `
 | 配置 | 默认 |
 |---|---:|
 | monitor | 开 |
-| URL/error 最大长度 | 10 KiB |
+| URL/error 最大长度（`network_request`/`network_error`/`network_aggregate`） | 10 KiB |
+| `network_phase` URL 长度 | 500 字符 |
 | slow threshold | 3000ms |
 | aggregate window | 100 requests |
 
@@ -67,7 +70,8 @@ OkHttp 为 compileOnly/API 集成依赖，版本刻意钉在宿主可提供的�
 
 - 只覆盖接入该 interceptor/listener、显式 helper 或手动 callback 的请求；没有进程级全局 Hook。
 - 不读取 request/response body 内容，`maxPayloadSize` 当前用于 URL/error 文本截断，不是 body capture 大小。
-- HttpURLConnection response size 来自 `Content-Length`，未知/分块响应记为 0；需要实际 body 字节数时使用手动 `onRequestComplete`。
+- HttpURLConnection response size 来自 `Content-Length`，拦截器路径的 request size 来自 `RequestBody.contentLength()`；未知/分块响应记为 0，需要实际 body 字节数时使用手动 `onRequestComplete`。
+- OkHttp 缓存命中或 application interceptor 短路不会触发 `responseHeadersEnd`，监听器只能以 `statusCode=0` 结算，当前会被计入 `network_error`（`error=null`）；需要准确分类时请让缓存命中不经过 listener，或在自定义 interceptor 中短路。
 - HttpURLConnection helper 不拥有 connection 生命周期；宿主必须在完成响应处理后自行 `disconnect`。
 - 不自动采集 URL query/header 中的敏感数据；生产应保持默认 PII sanitization 开启，并在接入层先行清理 URL。
 - EventListener 和 Interceptor 同时接入时应保持单一 summary owner。

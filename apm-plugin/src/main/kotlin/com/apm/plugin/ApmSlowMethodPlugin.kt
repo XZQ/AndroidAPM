@@ -21,8 +21,8 @@ import org.objectweb.asm.Opcodes
  * ## 插桩原理（对标微信 Matrix）
  * 1. 注册 [AsmClassVisitorFactory]，由 AGP 遍历当前 project 的 class 文件
  * 2. 使用 ASM 访问每个方法的入口和出口
- * 3. 在方法入口注入：ApmSlowMethodTracer.methodEnter(className#methodName)
- * 4. 在方法出口注入：ApmSlowMethodTracer.methodExit(className#methodName)
+ * 3. 在方法入口注入：ApmSlowMethodTracer.methodEnter(className#methodName+descriptor)
+ * 4. 在方法出口注入：ApmSlowMethodTracer.methodExit(className#methodName+descriptor)
  * 5. 运行时 Tracer 自动计算方法耗时并上报
  */
 class ApmSlowMethodPlugin : Plugin<Project> {

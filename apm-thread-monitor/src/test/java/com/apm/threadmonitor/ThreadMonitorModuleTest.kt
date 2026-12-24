@@ -7,7 +7,7 @@ import org.junit.Test
  * ThreadMonitorModule 配置和参数测试。
  * 注：Module 构造函数依赖 Handler(Looper.getMainLooper())，
  * 纯 JUnit 环境无主线程 Looper，因此仅测试 Config 层。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  */
 class ThreadMonitorModuleTest {
 

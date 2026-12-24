@@ -100,9 +100,13 @@ internal object DiagnosticSanitizer {
     private val ENCODED_CREDENTIAL_PATTERN = Regex(
         pattern = "(?i)((?:token|access(?:_|%5F|-)?token|refresh(?:_|%5F|-)?token|password|api(?:_|%5F|-)?key|client(?:_|%5F|-)?secret|secret))%3D([^&%\\s]+)"
     )
-    /** Sensitive HTTP headers whose entire value must be removed. */
+    /**
+     * Sensitive HTTP headers whose entire value must be removed.
+     * Accepts both header lines and JSON-quoted keys (`"Authorization":"Basic ..."`), and consumes
+     * a quoted value as a whole so the closing quote is not left with a partial secret.
+     */
     private val SENSITIVE_HEADER_PATTERN = Regex(
-        "(?i)((?:Authorization|Cookie|Set-Cookie)[\\t ]*:[\\t ]*)[^\\r\\n]*"
+        "(?i)([\"']?(?:Authorization|Cookie|Set-Cookie)[\"']?[\\t ]*:[\\t ]*)(?:[\"'][^\"'\\r\\n]*[\"']|[^\\r\\n]*)"
     )
     /** Standalone bearer credentials. */
     private val BEARER_PATTERN = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+")

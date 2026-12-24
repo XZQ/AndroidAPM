@@ -1,8 +1,6 @@
 package com.apm.core
 
 import com.apm.model.ApmEvent
-import com.apm.model.ApmEventKind
-import com.apm.model.ApmSeverity
 import com.apm.core.throttle.DynamicConfigProvider
 import com.apm.uploader.HttpEndpointProvider
 import com.apm.uploader.HttpApmUploader
@@ -40,6 +38,19 @@ class UploaderFactoryTest {
     fun `http endpoint uses http uploader`() {
         val config = ApmConfig(
             endpoint = "https://apm.example.com",
+            enableRetry = false
+        )
+
+        val uploader = UploaderFactory.create(config)
+
+        assertTrue(readDelegate(uploader) is HttpApmUploader)
+    }
+
+    /** 严格校验接受任意大小写 scheme，工厂路由必须一致，不能把大写 HTTPS 路由到丢弃上传器。 */
+    @Test
+    fun `endpoint scheme matching is case insensitive like strict validation`() {
+        val config = ApmConfig(
+            endpoint = "HTTPS://apm.example.com/v1/events",
             enableRetry = false
         )
 
@@ -193,20 +204,13 @@ class UploaderFactoryTest {
      */
     private class RecordingUploader : com.apm.uploader.ApmUploader {
 
-        /** 收到的事件列表。 */
-        val events = mutableListOf<ApmEvent>()
-
         /**
-         * 记录事件并返回成功。
+         * 接受事件并返回成功。
          *
          * @param event 待上传事件
          * @return 始终返回 true
          */
-        override fun upload(event: ApmEvent): Boolean {
-            // 记录自定义 uploader 是否被实际调用。
-            events += event
-            return true
-        }
+        override fun upload(event: ApmEvent): Boolean = true
     }
 
     /** Logger that records generic configuration warnings without using Android Logcat. */

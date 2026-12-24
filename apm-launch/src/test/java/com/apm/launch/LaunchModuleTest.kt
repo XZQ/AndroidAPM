@@ -8,7 +8,7 @@ import org.junit.Test
  * 注：Module 构造函数依赖 Handler(Looper.getMainLooper()) 和 SystemClock.elapsedRealtime()，
  * 且实现 ActivityLifecycleCallbacks 接口需要 Activity/Bundle 等 Android 框架类，
  * 纯 JUnit 环境无主线程 Looper 和 Activity，因此仅测试 Config 层。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  */
 class LaunchModuleTest {
 

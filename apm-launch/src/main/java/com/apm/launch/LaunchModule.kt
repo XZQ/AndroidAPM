@@ -227,14 +227,14 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             firstActivityOnCreateMs = now
         }
 
+        // 超时阈值内的启动才算有效基线：超时的进程既不发冷启动事件，也不作为首帧基线，
+        // 与是否启用冷启动事件无关（见 [LaunchConfig.enableFirstFrameTracking] 的契约）
+        val coldStartMs = now - processStartMs
+        if (coldStartMs > config.launchTimeoutMs) {
+            return
+        }
+
         if (config.enableColdStart) {
-            val coldStartMs = now - processStartMs
-
-            // 超时阈值内的才算有效冷启动；超时的进程启动同样不作为首帧基线
-            if (coldStartMs > config.launchTimeoutMs) {
-                return
-            }
-
             // 判断告警级别
             val severity = when {
                 coldStartMs >= config.coldStartSevereThresholdMs -> ApmSeverity.ERROR
@@ -459,8 +459,10 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
                 fields[FIELD_PHASE_ACTIVITY_LIFECYCLE_MS] = firstActivityOnResumeMs - firstActivityOnCreateMs
             }
             // Phase 6: onResume → firstFrameRendered
+            // 首帧回调可能在 onCreate 阶段投递并早于 onResume 执行，阶段耗时不得为负
             if (firstActivityOnResumeMs > 0L) {
-                fields[FIELD_PHASE_FIRST_FRAME_MS] = firstFrameRenderedMs - firstActivityOnResumeMs
+                fields[FIELD_PHASE_FIRST_FRAME_MS] =
+                    (firstFrameRenderedMs - firstActivityOnResumeMs).coerceAtLeast(0L)
             }
         }
 

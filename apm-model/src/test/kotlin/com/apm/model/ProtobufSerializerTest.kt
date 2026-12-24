@@ -1,7 +1,6 @@
 package com.apm.model
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,7 +27,6 @@ class ProtobufSerializerTest {
 
         val bytes = ProtobufSerializer.serialize(event)
 
-        assertNotNull(bytes)
         assertTrue("Serialized bytes should not be empty", bytes.isNotEmpty())
     }
 
@@ -47,7 +45,6 @@ class ProtobufSerializerTest {
         val bytes = ProtobufSerializer.serialize(event)
 
         // 验证 wire format 中包含字符串字段值
-        val payload = bytes.toString(Charsets.UTF_8)
         // protobuf 中字符串以 UTF-8 编码，可以在此检查
         assertTrue("Should contain module name", containsUtf8(bytes, "memory"))
         assertTrue("Should contain event name", containsUtf8(bytes, "snapshot"))
@@ -130,7 +127,6 @@ class ProtobufSerializerTest {
         val bytes = ProtobufSerializer.serialize(event)
 
         // 可选字段为 null 时不应写入 wire format
-        assertNotNull(bytes)
         assertTrue(bytes.isNotEmpty())
     }
 
@@ -174,7 +170,6 @@ class ProtobufSerializerTest {
 
         val bytes = ProtobufSerializer.serialize(event)
 
-        assertNotNull(bytes)
         assertTrue(bytes.isNotEmpty())
     }
 
@@ -190,7 +185,6 @@ class ProtobufSerializerTest {
         val bytes = ProtobufSerializer.serialize(event)
 
         // null 值应被转换为空字符串
-        assertNotNull(bytes)
         assertTrue(containsUtf8(bytes, "key_with_null"))
         assertTrue(containsUtf8(bytes, "hello"))
     }
@@ -276,7 +270,6 @@ class ProtobufSerializerTest {
 
         val batchBytes = ProtobufSerializer.serializeBatch(events)
 
-        assertNotNull(batchBytes)
         assertTrue(batchBytes.isNotEmpty())
 
         // 第一个事件的长度前缀（4 字节 big-endian）

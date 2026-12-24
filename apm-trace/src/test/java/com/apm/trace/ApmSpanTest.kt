@@ -2,7 +2,6 @@ package com.apm.trace
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -99,9 +98,28 @@ class ApmSpanTest {
         span.end()
 
         assertTrue(span.isFinished)
+        // 第 4 个属性触发淘汰最旧的 key1；保留 key2/key3/key4
+        val fields = span.reportFields()
+        assertFalse(fields.containsKey("attr_key1"))
+        assertEquals("value4", fields["attr_key4"])
+        assertEquals(3, fields.keys.count { it.startsWith("attr_") })
     }
 
-    /** 测试 setError 标记。 */
+    /** 属性上限为 0 时 setAttribute/setError 不得抛异常，属性直接被忽略。 */
+    @Test
+    fun span_zero_attribute_limit_ignores_attributes() {
+        ApmTrace.config = TraceConfig(enabled = true, autoReport = false, maxAttributes = 0)
+
+        val span = ApmTrace.span("zero_attr_test").start()
+        span.setAttribute("key1", "value1")
+        span.setError("something went wrong")
+        span.end()
+
+        assertTrue(span.isFinished)
+        assertTrue(span.reportFields().none { it.key.startsWith("attr_") })
+    }
+
+    /** 测试 setError 标记：状态为 ERROR，错误描述作为属性写入。 */
     @Test
     fun span_setError() {
         val span = ApmTrace.span("error_test").start()
@@ -109,6 +127,9 @@ class ApmSpanTest {
         span.end()
 
         assertTrue(span.isFinished)
+        val fields = span.reportFields()
+        assertEquals("ERROR", fields["status"])
+        assertEquals("something went wrong", fields["attr_error"])
     }
 
     /** 上报字段同时携带 camelCase 规范时长键与仅作兼容保留的旧 snake_case 键，两者取值一致。 */

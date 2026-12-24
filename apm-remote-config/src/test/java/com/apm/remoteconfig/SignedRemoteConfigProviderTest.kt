@@ -187,11 +187,6 @@ class SignedRemoteConfigProviderTest {
         var provider = newProvider()
             private set
 
-        /** Rebuilds the provider so pre-seeded durable cache is loaded, modeling a process restart. */
-        fun rebuildProvider() {
-            provider = newProvider()
-        }
-
         /** Creates one provider bound to the shared fixture dependencies. */
         private fun newProvider(): SignedRemoteConfigProvider = SignedRemoteConfigProvider(
             store = store,

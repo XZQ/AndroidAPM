@@ -413,6 +413,39 @@ class PiiSanitizerTest {
         }
     }
 
+    /** 复合密钥参数名必须脱敏，裸 key 及其非密钥后缀保持原样。 */
+    @Test
+    fun `compound key query parameters are redacted while bare key stays intact`() {
+        val secretParams = listOf(
+            "secret_key", "secretkey", "private_key", "private-key", "access_key",
+            "appkey", "app_key", "sign_key", "encryption_key", "client_key"
+        )
+        for (param in secretParams) {
+            val url = "https://api.example.com/data?$param=raw-secret-value&id=5"
+            val sanitized = sanitizer.sanitize(createEvent(fields = mapOf("url" to url))).fields["url"] as String
+            assertFalse("$param must be redacted", sanitized.contains("raw-secret-value"))
+            assertEquals("https://api.example.com/data?$param=***&id=5", sanitized)
+        }
+
+        for (param in listOf("key", "monkey", "donkey", "hotkey", "keyword", "user")) {
+            val url = "https://api.example.com/data?$param=keep-me&id=5"
+            assertEquals(url, sanitizer.sanitize(createEvent(fields = mapOf("url" to url))).fields["url"])
+        }
+    }
+
+    /** 复合密钥字段名按名称遮蔽，裸 key 字段名保持原值。 */
+    @Test
+    fun `compound key field names are redacted while bare key field names stay intact`() {
+        for (name in listOf("secret_key", "user_private_key", "accessKey", "sign-key", "appkey")) {
+            val result = sanitizer.sanitize(createEvent(fields = mapOf(name to "raw-secret-value")))
+            assertEquals("$name must be redacted by name", "***", result.fields[name])
+        }
+        for (name in listOf("key", "monkey", "hotkey", "keyword")) {
+            val result = sanitizer.sanitize(createEvent(fields = mapOf(name to "keep-me")))
+            assertEquals("keep-me", result.fields[name])
+        }
+    }
+
     /** 创建测试用 APM 事件。 */
     private fun createEvent(
         fields: Map<String, Any?> = emptyMap(),

@@ -105,19 +105,27 @@ class HostIntegrationRegistryTest {
         val ready = CountDownLatch(workers)
         val start = CountDownLatch(1)
         val executor = Executors.newFixedThreadPool(workers)
-        repeat(workers) {
-            executor.execute {
-                ready.countDown()
-                start.await()
-                repeat(signalsPerWorker) {
-                    HostIntegrationRegistry.recordObservation(HostIntegrationPoint.SQLITE)
+        try {
+            repeat(workers) {
+                executor.execute {
+                    ready.countDown()
+                    start.await()
+                    repeat(signalsPerWorker) {
+                        HostIntegrationRegistry.recordObservation(HostIntegrationPoint.SQLITE)
+                    }
                 }
             }
+            // 仅作为挂死保护：全量门禁并行执行时测试 JVM 可能被严重抢占，过短上限偶发误报
+            assertTrue(ready.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            start.countDown()
+            // awaitTermination 只在已请求关闭后才会随任务完成返回
+            executor.shutdown()
+            assertTrue(executor.awaitTermination(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        } finally {
+            // 断言失败时也必须释放门闩并关闭线程池，否则 8 个非守护线程会挂住测试 JVM
+            start.countDown()
+            executor.shutdownNow()
         }
-        assertTrue(ready.await(5, TimeUnit.SECONDS))
-        start.countDown()
-        executor.shutdown()
-        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS))
 
         val status = point(HostIntegrationPoint.SQLITE)
         assertEquals((workers * signalsPerWorker).toLong(), status.observedSignals)
@@ -132,5 +140,10 @@ class HostIntegrationRegistryTest {
     /** Asserts only the derived state for a concise transition test. */
     private fun assertPointState(point: HostIntegrationPoint, expected: HostIntegrationState) {
         assertEquals(expected, point(point).state)
+    }
+
+    companion object {
+        /** 并发测试里仅作挂死保护的等待上限（秒），通过路径不等待这么久。 */
+        private const val AWAIT_TIMEOUT_SECONDS = 30L
     }
 }

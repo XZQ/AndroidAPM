@@ -11,7 +11,7 @@ import android.database.sqlite.SQLiteDatabase
  * 由于 onSqlExecuted 调用 Apm.emit() 和 Looper API，
  * 纯 JUnit 环境下无法安全测试该方法的完整路径，
  * 因此仅测试 Config 层和模块可实例化的基本行为。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  */
 class SqliteModuleTest {
 

@@ -11,17 +11,10 @@ import android.util.Log
 /**
  * APM 自动初始化 ContentProvider。
  *
- * 通过 AndroidManifest.xml 声明，在 Application.onCreate() 之前自动执行初始化。
+ * apm-core 自身的 AndroidManifest.xml 已声明该 Provider（authorities 使用 `${applicationId}`），
+ * 宿主无需重复声明；它在 Application.onCreate() 之前自动执行初始化。
  * 支持多进程：根据 [ApmConfig.processStrategy] 决定各进程是否初始化 APM。
- *
- * 使用方式（AndroidManifest.xml）：
- * ```xml
- * <provider
- *     android:name="com.apm.core.ApmInitProvider"
- *     android:authorities="${applicationId}.apm-init"
- *     android:exported="false"
- *     android:initOrder="100" />
- * ```
+ * 选择手动初始化的宿主应按 README 的说明用 `tools:node="remove"` 移除该 Provider。
  *
  * 初始化配置通过 meta-data 注入：
  * ```xml
@@ -63,7 +56,7 @@ class ApmInitProvider : ContentProvider() {
             val config = configProvider.provideConfig(ctx)
             Apm.init(ctx.applicationContext as Application, config)
         } catch (e: Exception) {
-            // 初始化失败不应阻塞应用启动，仅打印警告
+            // 初始化失败不应阻塞应用启动，只记录错误日志（此时诊断子系统尚未建立）
             Log.e(TAG, "Failed to auto-init APM from provider", e)
         }
 

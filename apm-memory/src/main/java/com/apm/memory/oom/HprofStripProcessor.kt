@@ -1,5 +1,6 @@
 package com.apm.memory.oom
 
+import com.apm.core.Apm
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -21,7 +22,13 @@ internal class HprofStripProcessor {
             }
         }
         true
-    } catch (_: Exception) {
+    } catch (_: InterruptedIOException) {
+        // 停止模块时的主动取消：只删除半成品，不计入内部错误
+        output.delete()
+        false
+    } catch (error: Exception) {
+        // 脱敏失败会让调用方保留未脱敏的堆文件，必须记入自监控而不是静默返回 false
+        Apm.recordInternalError(ERROR_TAG_STRIP, error)
         output.delete()
         false
     }
@@ -184,6 +191,9 @@ internal class HprofStripProcessor {
     }
 
     companion object {
+        /** Payload-free internal error tag for a failed heap redaction. */
+        private const val ERROR_TAG_STRIP = "hprof_strip_failed"
+
         /** Cancels strip work promptly when the dump executor is stopped. */
         private fun checkCancellation() {
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Hprof strip cancelled")

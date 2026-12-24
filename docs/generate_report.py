@@ -1,4 +1,4 @@
-"""Generate the tracked AndroidAPM DOCX reports from repository-backed facts."""
+"""Generate the AndroidAPM DOCX reports from repository-backed facts (reports are untracked)."""
 
 from __future__ import annotations
 
@@ -372,7 +372,7 @@ def save(document: Document, filename: str) -> Path:
 
 
 def main() -> None:
-    """Generate both tracked reports."""
+    """Generate both on-demand reports."""
     outputs = [
         save(build_status_report(), "APM_对比报告.docx"),
         save(build_architecture_report(), "APM_框架对比报告.docx"),

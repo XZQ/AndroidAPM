@@ -1,6 +1,6 @@
 # apm-thread-monitor 模块
 
-> 同步日期：2026-12-19｜模块名：`thread_monitor`
+> 同步日期：2026-12-24｜模块名：`thread_monitor`
 
 ## 目的
 
@@ -28,13 +28,13 @@
 
 ## 线程与资源
 
-通过 `ApmExecutors` scheduled background executor 串行采样。全线程 stack snapshot 可能产生分配，周期和阈值应按应用规模调优。
+通过 `ApmExecutors` scheduled background executor 串行采样。采样只读取线程数量/名称/状态，仅为连续 BLOCKED 的线程抓取堆栈（不抓全线程栈）；堆栈格式化仍可能产生分配，周期和阈值应按应用规模调优。
 
 ## 边界
 
 - BLOCKED 不等于已经证明的死锁；代码没有构建 wait-for graph/cycle。
 - 同名线程只是泄漏候选，不证明资源泄漏。
-- 不 Hook 任意 Executor；宿主显式注册，unregister/onStop 释放强引用。
+- 不 Hook 任意 Executor；宿主显式注册，`unregister` 释放强引用，`onStop` 保留注册表以便重启后继续监控。
 - 单凭线程存活时长不能证明 leak，因此不提供基于存活时间的通用线程泄漏开关。
 
 ## 测试

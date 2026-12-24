@@ -1,6 +1,6 @@
 # apm-model / apm-storage / apm-uploader 架构
 
-> 同步日期：2026-12-19
+> 同步日期：2026-12-24
 
 ## 1. 分层关系
 
@@ -89,9 +89,7 @@ interface EventStore {
 
 `PendingEventStore` 额外提供：
 
-- `readPending(limit)`
-- `deletePending(ids)`
-- `markRetry(ids)`
+- `readPending(limit)`、`deletePending(ids)`、`markRetry(ids)`：已 `@Deprecated`，仅作为不支持租约的旧 store 的 `claimPending`/`acknowledgeClaim`/`failClaim` 默认实现兜底，运行时持久重放没有调用方，计划 0.3.0 移除
 - `claimPending(ownerId, limit, nowMs, leaseDurationMs)`
 - `acknowledgeClaim(ownerId, ids)`
 - `failClaim(ownerId, ids)`
@@ -113,21 +111,25 @@ interface EventStore {
 ```text
 events(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  priority INTEGER,
-  module TEXT,
-  name TEXT,
-  severity TEXT,
-  data TEXT,
-  payload BLOB,
-  event_id TEXT UNIQUE,
-  timestamp INTEGER,
-  retry_count INTEGER,
+  priority INTEGER NOT NULL DEFAULT 1,
+  module TEXT NOT NULL,
+  name TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  data TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  event_id TEXT NOT NULL,            -- 唯一性由 idx_event_id UNIQUE INDEX 保证
+  timestamp INTEGER NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
   lease_owner TEXT,
-  lease_expires_at INTEGER
+  lease_expires_at INTEGER NOT NULL DEFAULT 0
 )
+-- 索引：idx_priority_ts(priority ASC, timestamp ASC)
+--       idx_priority_desc_ts(priority DESC, timestamp ASC)（v4 新增，claim 排序）
+--       idx_lease_expiry_priority_ts(lease_expires_at, priority DESC, timestamp ASC)
+--       idx_event_id(event_id) UNIQUE
 ```
 
-v1 没有可逆 payload，升级到 v2 时直接重建表；旧行不能安全参加 acknowledged replay。v2 到 v3 使用 additive migration，保留 pending payload 并补 `legacy-<rowId>` eventId、空 owner 和 0 expiry。v3 到 v4 同样 additive：只补 `idx_priority_desc_ts(priority DESC, timestamp ASC)` claim 排序索引，行与列不变；该混合方向排序此前既不能正向也不能反向利用 `idx_priority_ts(ASC, ASC)`，claim/readPending 每轮只能全表扫描加临时 B-tree 排序，新索引允许沿索引序扫描并在满足 limit 后提前停止。
+v1 没有可逆 payload，升级到 v2 时直接重建表；旧行不能安全参加 acknowledged replay。v2 到 v3 使用 additive migration，保留 pending payload 并补 `legacy-<rowId>` eventId、空 owner 和 0 expiry。v3 到 v4 同样 additive：只补 `idx_priority_desc_ts(priority DESC, timestamp ASC)` claim 排序索引，行与列不变；该混合方向排序此前既不能正向也不能反向利用 `idx_priority_ts(ASC, ASC)`，claim 每轮只能全表扫描加临时 B-tree 排序，新索引允许沿索引序扫描并在满足 limit 后提前停止。注意：全新安装的 v4 表 `event_id` 为 `NOT NULL`，而由 v3 迁移而来的列为 `NOT NULL DEFAULT ''`，两种形态语义等价但 DDL 文本不同。
 
 ### 写入
 
@@ -203,10 +205,11 @@ interface BatchApmUploader : ApmUploader {
 - 静态 Header 与逐请求 `HttpHeaderProvider` 合并，动态短期 Token 可刷新/撤销
 - Header 名/值拒绝控制字符，且不能覆盖 Content-Type/Encoding/Length、Host 等 transport 语义
 - 可选逐请求 endpoint；远程覆盖只接受无 user-info 的 HTTPS URL，异常回退 bootstrap 地址
-- 所有 header 在获取 output stream 前设置
+- 所有 header 在获取 output stream 前设置；每个请求都发送 `Accept: application/json`
+- 构造期快速失败：`maxBatchBytes` 必须在 1..4 MiB，`connectTimeoutMs`/`readTimeoutMs` 必须为正数
 - legacy 格式以 2xx 为成功；V2 还要求 exact whole-batch ACK
 - 429/503 解析 `Retry-After` 秒数或 HTTP-date；超大秒数做饱和乘法，再由 worker 限制为 60 秒。传输异常会清空上次 hint，下一次重试不会复用已过期响应的建议延迟
-- ACK 仅按响应 Header 判断；只排空已到达、已知长度且不超过 64 KiB 的 plain response/error body 以尝试 keep-alive，遇到未知/压缩/大响应或尚未到达的字节立即断开，不等待 EOF。4xx 排空时会从前 512 字节 JSON 提取受限安全 `"code"`（`[A-Za-z0-9_.:-]{1,64}`）附带至告警日志，不输出原文正文或 PII；排空失败不改变 Header ACK 判定
+- ACK 仅按响应 Header 判断；只排空已到达、已知长度且不超过 64 KiB 的 plain response/error body 以尝试 keep-alive（排空受 1 秒单调时钟 deadline 约束），遇到未知/压缩/大响应或尚未到达的字节立即断开，不等待 EOF。4xx 排空时会从前 512 字节 JSON 提取受限安全 `"code"`（`[A-Za-z0-9_.:-]{1,64}`）附带至告警日志，不输出原文正文或 PII；排空失败不改变 Header ACK 判定
 - 网络异常返回 false 并 disconnect
 
 legacy 每个序列化事件包含 eventId，但没有 batch ID，HTTP 2xx 是整批唯一确认信号。V2/V3 body 都是 `ApmBatchEnvelope`：包含 schema/SDK、固定 resource、retry-stable batchId、repeated events 和 field-15 typed values；V3 还要求每个 event 的 field-16 occurrence，并使用 schema byte 3 与 `b3-` prefix。gzip 前完整 envelope 默认限制 1 MiB、绝对 4 MiB，按实际编码拆分（serializer 每事件只编码一次，用单事件探针锚定固定组件大小后以精确增量字节判定拆分边界），单事件超预算不打开连接。transport 拥有 `X-Apm-Schema-Version` / `Sdk-Version` / `Batch-Id` / `Event-Count`，宿主 Header 不能覆盖；response schema/batchId/eventCount 全匹配才成功，不支持 partial ACK。schema/eventCount 只接受正整数的规范无符号十进制，拒绝前导零、正号、负号和溢出；batchId 逐字节匹配。前一物理 batch 已 ACK、后一批失败时逻辑 claim 返回失败并可能整组重发，Collector 继续按 eventId 去重。当前 strict 规范见 [V3](../protocol/COLLECTOR_WIRE_V3.md)，兼容规范见 [V2](../protocol/COLLECTOR_WIRE_V2.md)。动态凭据 provider 失败时返回 false，durable outbox 不删除该批；不会缓存并复用上一个可能已撤销的 Token。core strict built-in HTTP 在 factory 之前要求 HTTPS/V3/resource/occurrence/batch headroom（显式非 Logcat custom uploader 除外）；当前自动 Provider 无 occurrence-aware overload，不能承担 V3 初始化。同意撤回先停止 persistent worker/uploader，再调用 store clear；冷启动 overload 同时清理 SQLite、File 与 IPC artifacts。
@@ -239,9 +242,9 @@ claimPending(owner, lease)
 - 不使用 `Thread.sleep`
 - shutdown 有界 drain；尚未到期的内存 retry 会被取消并释放 payload，容量淘汰也取消对应延迟任务
 - 服务端 hint 与本地退避取较大值，且 hint 自身也被钳制到 60 秒，异常 `Retry-After` 不会无限拉长重试间隔
-- drain 超时后若 delegate 仍在途，只在没有在途传输时中断 worker；忽略 interrupt 的同步 delegate 会被放弃并输出带 `shutdownAbandoned` 计数的 warning。传输结束后清除残留 interrupt 状态，避免把 SDK 的关闭信号泄漏给后续宿主任务
+- drain 超时后若 delegate 仍在途，只在没有在途传输时中断 worker；忽略 interrupt 的同步 delegate 会被放弃并输出带 `shutdownAbandoned` 计数的 warning。传输结束后清除残留 interrupt 状态，避免把 SDK 的关闭信号泄漏给后续宿主任务。运行期间收到非 shutdown 来源的中断不会终止唯一的 drain 线程：清除标志并继续排空，避免 `upload()` 持续返回成功却无人发送
 
-这条路径是 best effort，不替代 SQLite outbox。线程 factory 保持 `apm-uploader -> apm-model` 的依赖边界，不反向依赖 `apm-core`；稳定线程名为 `apm-upload-retry` 与 `apm-upload-retry-scheduler`。
+这条路径是 best effort，不替代 SQLite outbox。线程 factory 保持 `apm-uploader -> apm-model` 的依赖边界，不反向依赖 `apm-core`；稳定线程名为 `apm-upload-retry`、`apm-upload-retry-scheduler` 与 HTTP 取消监视的 `apm-http-cancel-<n>`（后者使用 Android `THREAD_PRIORITY_BACKGROUND`）。
 
 ## 11. 交付语义与缺口
 

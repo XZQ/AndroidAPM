@@ -210,8 +210,10 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
      */
     private fun awaitInFlightCapture(seq: Long): CaptureOutcome {
         var capture = inFlightCapture.get()
+        // 未启用现场抓栈时看门狗只会发布空占位，占位不代表"抓栈进行中"，不得消耗主线程等待预算
+        val awaitingStack = config.includeStackTrace
         // 仅当看门狗已为本条消息占位且尚未发布堆栈、模块仍在运行时才进入等待
-        while (capture.seq == seq && capture.stack == null && monitoring &&
+        while (awaitingStack && capture.seq == seq && capture.stack == null && monitoring &&
             captureWaitBudgetNanos.get() > 0L
         ) {
             val sliceStartNanos = System.nanoTime()

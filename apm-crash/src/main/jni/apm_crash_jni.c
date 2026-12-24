@@ -11,7 +11,6 @@
 #include <android/log.h>
 #include <signal.h>
 #include <string.h>
-#include <stdlib.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <errno.h>
@@ -27,14 +26,15 @@
 /** 线程名最大长度。 */
 #define MAX_THREAD_NAME_LEN 64
 
-/** 信号名称最大长度。 */
-#define MAX_SIGNAL_NAME_LEN 32
-
 /** 故障地址字符串最大长度。 */
 #define MAX_FAULT_ADDR_LEN 32
 
-/** 回溯字符串最大长度。 */
-#define MAX_BACKTRACE_STR_LEN 4096
+/**
+ * 回溯字符串最大长度。
+ * capture_backtrace 只写固定占位文本（见其注释），信号处理栈上不需要为未来的展开实现预留数 KB；
+ * 接入真实 unwinder 时必须同步调大该上限。
+ */
+#define MAX_BACKTRACE_STR_LEN 128
 
 /** 需要拦截的信号数量。刻意不含 SIGPIPE：它不是崩溃信号，见 kHandledSignals 注释。 */
 #define NUM_HANDLED_SIGNALS 5
@@ -140,35 +140,18 @@ static void get_current_thread_name(char *buf, size_t buf_len) {
 }
 
 /**
- * 捕获当前线程的回溯信息。
- * 使用 <unwind.h> 提供的 _Unwind_Backtrace 获取栈帧。
+ * 写入当前线程的回溯占位说明。
+ *
+ * 本函数不展开真实栈帧：信号处理上下文内 _Unwind_Backtrace 与 dladdr 都不是异步信号安全的，
+ * 因此只写入固定占位文本，完整 backtrace 由系统 tombstone 提供并由 Java 层下次启动解析。
+ * 需要端上真实符号化栈时接入 Google Breakpad 的 ExceptionHandler。
  *
  * @param buf 输出缓冲区
  * @param buf_len 缓冲区长度
  */
 static void capture_backtrace(char *buf, size_t buf_len) {
-    /*
-     * 注意：在信号处理函数内调用 _Unwind_Backtrace 并不安全，
-     * 但这是 Android/Linux 上最常用的方式。
-     * 生产环境建议使用 Google Breakpad 的 ExceptionHandler。
-     */
-
-    /* 使用 dladdr 获取符号信息 */
-    size_t offset = 0;
-    buf[0] = '\0';
-
-    /*
-     * 由于 _Unwind_Backtrace 在某些平台信号上下文中不一定可用，
-     * 这里使用简化的方式记录 PC 寄存器信息。
-     * 实际生产代码需从 ucontext_t 提取寄存器。
-     */
-
-    /* 写入占位信息，表示需要通过 tombstone 获取完整 backtrace */
-    int written = snprintf(buf + offset, buf_len - offset,
-        "#00 pc (see tombstone for full backtrace)");
-    if (written > 0) {
-        offset += (size_t)written;
-    }
+    /* 占位信息：真实调用栈必须通过 tombstone 获取，避免在信号上下文做不安全展开。 */
+    snprintf(buf, buf_len, "#00 pc (see tombstone for full backtrace)");
 }
 
 /**
@@ -362,12 +345,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
  * 使用 sigaction 注册所有目标信号的自定义处理函数，同时保存原始处理器。
  *
  * @param env JNIEnv
- * @param thiz this 对象（NativeCrashMonitor 是 object，非实例方法）
+ * @param thiz this 对象（Kotlin 侧 external fun 是 object 的实例方法，JNI 传入 jobject）
  * @return JNI_TRUE 安装成功，JNI_FALSE 安装失败
  */
 JNIEXPORT jboolean JNICALL
 Java_com_apm_crash_NativeCrashMonitor_nativeInstallSignalHandlers(
-    JNIEnv *env, jclass thiz, jboolean unsafeSignalCallback) {
+    JNIEnv *env, jobject thiz, jboolean unsafeSignalCallback) {
 
     if (s_handlers_installed) {
         /* 已安装，避免重复注册 */
@@ -415,7 +398,7 @@ Java_com_apm_crash_NativeCrashMonitor_nativeInstallSignalHandlers(
  */
 JNIEXPORT void JNICALL
 Java_com_apm_crash_NativeCrashMonitor_nativeUninstallSignalHandlers(
-    JNIEnv *env, jclass thiz) {
+    JNIEnv *env, jobject thiz) {
 
     if (!s_handlers_installed) {
         return;

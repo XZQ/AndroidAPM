@@ -202,6 +202,37 @@ class ProcessEventCoordinatorTest {
         }
     }
 
+    /** 坏行只隔离自身：同一文件内可解码的事件仍被投递，随后文件被删除。 */
+    @Test
+    fun `scanner skips corrupt line and delivers valid peers`() {
+        val dir = createTempDirectory(prefix = "apm-ipc-corrupt-test").toFile()
+        try {
+            val writer = ProcessEventCoordinator(dir, isUploaderProcess = false)
+            writer.start()
+            assertTrue(writer.writeEventSync(ApmEvent(module = "ipc", name = "before_corrupt")))
+            writer.stop()
+            val readyFile = dir.listFilesByExtension(READY_EXTENSION).single()
+            val validLine = readyFile.readLines().single()
+            readyFile.writeText("$validLine\n$CORRUPT_LINE\n")
+
+            val received = mutableListOf<ApmEvent>()
+            val scanner = ProcessEventCoordinator(
+                ipcDir = dir,
+                isUploaderProcess = true,
+                scanIntervalMs = LONG_SCAN_INTERVAL_MS
+            )
+            scanner.onRemoteEvent = { event -> received += event }
+            scanner.start()
+            scanner.scanAndConsumeNow()
+
+            assertEquals(listOf("before_corrupt"), received.map(ApmEvent::name))
+            assertEquals(0, dir.listFilesByExtension(READY_EXTENSION).size)
+            scanner.stop()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** A ready file remains durable until a downstream consumer is actually available. */
     @Test
     fun `scanner retains old ipc file until downstream accepts it`() {
@@ -416,5 +447,8 @@ class ProcessEventCoordinatorTest {
 
         /** 异步断言轮询间隔（毫秒）。 */
         private const val POLL_INTERVAL_MS = 20L
+
+        /** 不是合法 Base64 的行，用于验证坏行隔离。 */
+        private const val CORRUPT_LINE = "@@not-base64@@"
     }
 }

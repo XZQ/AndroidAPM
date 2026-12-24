@@ -15,7 +15,10 @@ data class TraceConfig(
     /** 是否在 Span 结束时自动上报到 APM 管线。 */
     val autoReport: Boolean = true,
     /** Span 上报的模块名。 */
-    val reportModule: String = "trace",
-    /** 自定义属性上限，超出时丢弃最旧的属性。 */
+    val reportModule: String = DEFAULT_REPORT_MODULE,
+    /** 自定义属性上限，超出时丢弃最旧的属性；不为正数时忽略所有新属性。 */
     val maxAttributes: Int = 32
 )
+
+/** 默认上报模块名（文件级常量，避免向公开数据类添加 Companion 而改变 ABI）。 */
+private const val DEFAULT_REPORT_MODULE = "trace"

@@ -161,12 +161,8 @@ android {
 
     testBuildType = "release"
 
-    buildTypes {
-        getByName("release") {
-            // The Benchmark plugin disables coverage, enables AOT compilation,
-            // signs with the debug key, and exports measurement JSON/traces.
-        }
-    }
+    // The Benchmark plugin disables coverage, enables AOT compilation, signs with the debug key,
+    // and exports measurement JSON/traces; no release buildType override is required.
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

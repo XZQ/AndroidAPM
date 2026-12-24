@@ -151,11 +151,6 @@ internal class ProtobufWriter(private val stream: ByteArrayOutputStream) {
         }
     }
 
-    /** 刷新底层输出流。 */
-    fun flush() {
-        stream.flush()
-    }
-
     // --- Wire format primitives ---
 
     /**

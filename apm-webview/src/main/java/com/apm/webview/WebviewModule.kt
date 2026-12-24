@@ -104,7 +104,7 @@ class WebviewModule(private val config: WebviewConfig = WebviewConfig()) : ApmMo
                 synchronized(installations) { installations.size }
             )
         }
-        apmContext?.logger?.d("WebView module started")
+        apmContext?.logger?.d("WebView module started, enabled=$started")
     }
 
     override fun onStop() {

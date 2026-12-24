@@ -4,28 +4,32 @@ import com.apm.core.ApmClock
 import com.apm.model.ApmEvent
 
 /**
- * 栈指纹去重器。
+ * 栈指纹计算器。
  *
- * 对 crash/ANR 类事件按栈指纹去重，相同调用栈只上报一次 + 计数。
- * 避免同一类崩溃被重复上报数千次。
+ * 生产路径只使用 [fingerprintOf]：把 ALERT 事件的堆栈规范化为长度前缀键，供 EventAggregator
+ * 对重复告警做增量摘要。崩溃/ANR 走 `Apm.emitCriticalSync` 并绕过聚合器，不经过这里。
+ * 带时间窗口的 [check]/[checkAt] 去重入口没有生产调用方，已弃用并计划于 0.3.0 移除。
  *
- * 栈指纹 = 栈哈希的前 N 行（默认取前 3 行，可配置）。
- * 在时间窗口内（默认 5 分钟）相同指纹只保留一条，其余合并计数。
+ * 栈指纹 = 模块名 + 事件名 + 异常头 + 前 N 行栈帧（默认取前 3 行，可配置）。
  */
 class StackFingerprinter(
     /** 栈指纹取前几行参与哈希。 */
     private val fingerprintLines: Int = DEFAULT_FINGERPRINT_LINES,
     /** 去重时间窗口（毫秒）。 */
-    private val dedupWindowMs: Long = DEFAULT_DEDUP_WINDOW_MS
-    ,
+    private val dedupWindowMs: Long = DEFAULT_DEDUP_WINDOW_MS,
     /** Maximum number of retained fingerprints. */
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES
 ) {
     /**
      * 已见过的栈指纹 → (最后出现时间戳, 出现次数)。
-     * 使用 LinkedHashMap 保持插入顺序，方便淘汰过期条目。
+     * 使用访问序 LinkedHashMap：命中已有指纹的 get 会把它移到队尾，[trimToCapacity]
+     * 因此淘汰真正最久未出现的条目，而不是最早插入的条目。
      */
-    private val seenFingerprints = LinkedHashMap<String, FingerprintEntry>()
+    private val seenFingerprints = LinkedHashMap<String, FingerprintEntry>(
+        INITIAL_FINGERPRINT_CAPACITY,
+        FINGERPRINT_LOAD_FACTOR,
+        true
+    )
 
     /**
      * 检查事件是否为重复事件。
@@ -149,5 +153,11 @@ class StackFingerprinter(
 
         /** Default fingerprint cache capacity. */
         private const val DEFAULT_MAX_ENTRIES = 1024
+
+        /** Initial capacity of the access-ordered fingerprint cache. */
+        private const val INITIAL_FINGERPRINT_CAPACITY = 16
+
+        /** Load factor of the access-ordered fingerprint cache. */
+        private const val FINGERPRINT_LOAD_FACTOR = 0.75f
     }
 }

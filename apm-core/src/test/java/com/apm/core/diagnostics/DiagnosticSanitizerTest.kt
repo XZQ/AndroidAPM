@@ -56,6 +56,18 @@ class DiagnosticSanitizerTest {
         )
     }
 
+    /** JSON-quoted header keys carry the same secrets as header lines and must be redacted too. */
+    @Test
+    fun `json quoted sensitive headers are redacted`() {
+        val input = "{\"Authorization\":\"Basic quoted-basic\",\"Cookie\":\"sid=quoted-cookie\"," +
+            "\"Set-Cookie\":\"auth=quoted-set-cookie\"}"
+
+        val output = DiagnosticSanitizer.sanitizeMessage(input)
+
+        listOf("quoted-basic", "quoted-cookie", "quoted-set-cookie")
+            .forEach { secret -> assertFalse(output.contains(secret)) }
+    }
+
     /** Exception stacks must be bounded and deterministically fingerprinted. */
     @Test
     fun `throwable stack is bounded and hash is stable`() {

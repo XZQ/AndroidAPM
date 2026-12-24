@@ -40,7 +40,8 @@ internal inline fun executeCriticalAnrHandoff(
  * 1. **SIGQUIT 信号检测**（主方案）：
  *    - 通过 JNI 注册 SIGQUIT 信号处理器
  *    - 系统 ANR 发生前会发送 SIGQUIT（Signal 3）
- *    - 比 Watchdog 更精准，延迟更低
+ *    - 直接消费系统 ANR 信号，不依赖 tick 超时推断；检测延迟受轮询间隔（checkIntervalMs）
+ *      与最多 1 秒的主线程无响应确认约束
  *    - JNI 不可用时自动降级为 Watchdog
  *
  * 2. **Watchdog 线程检测**（兜底方案）：
@@ -49,10 +50,10 @@ internal inline fun executeCriticalAnrHandoff(
  *    - 未被消费则判定主线程阻塞
  *
  * 3. **ANR 原因分类**：
- *    - CPU：主线程大量计算
+ *    - LOCK / DEADLOCK：主线程等待锁；与其它线程栈顶帧高度相似时记为 DEADLOCK（不构建 wait-for 环）
  *    - IO：主线程阻塞在 IO 操作
- *    - LOCK：主线程等待锁
- *    - DEADLOCK：检测到死锁环
+ *    - BINDER：主线程阻塞在 Binder transact
+ *    - CPU：主线程大量计算
  *
  * 4. **traces.txt 读取**：
  *    - ANR 后尝试读取 /data/anr/traces.txt
@@ -214,6 +215,11 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
                 // 否则一次正常转储会被误报为 CRITICAL ANR。
                 if (confirmMainThreadUnresponsive(session)) {
                     handleAnrDetection(session, DETECTION_SIGQUIT)
+                } else {
+                    // 主线程仍在响应：撤销调度器为本次分析设置的占位。否则在下一次 watchdog tick
+                    // 被消费前（最长一个 checkInterval）若主线程真的阻塞，watchdog 的 getAndSet 会把
+                    // 它误判为"已报告"，后续真实 SIGQUIT 也会被当作重复信号丢弃。
+                    session.anrDetected.set(false)
                 }
             }
         )

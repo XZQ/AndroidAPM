@@ -19,8 +19,8 @@ import java.util.jar.JarOutputStream
  * 负责读取 class 文件，通过 ASM 字节码操作注入方法计时逻辑。
  *
  * ## 插桩逻辑
- * - 在方法入口注入：ApmSlowMethodTracer.methodEnter(className#methodName)
- * - 在方法出口注入：ApmSlowMethodTracer.methodExit(className#methodName)
+ * - 在方法入口注入：ApmSlowMethodTracer.methodEnter(className#methodName+descriptor)
+ * - 在方法出口注入：ApmSlowMethodTracer.methodExit(className#methodName+descriptor)
  * - 运行时 Tracer 自动配对 enter/exit 计算方法耗时
  */
 object ApmClassTransformer {
@@ -43,7 +43,7 @@ object ApmClassTransformer {
     /** Gradle 日志器：插桩降级必须对构建可见，不能让慢方法能力静默消失。 */
     private val logger = Logging.getLogger(ApmClassTransformer::class.java)
 
-    /** 已输出的插桩失败告警数量，用于抑制重复刷屏。 */
+    /** 已输出的插桩失败告警数量，用于抑制重复刷屏；每次 jar/目录转换入口重置，避免守护进程内跨构建累积后静默。 */
     private val loggedTransformFailures = AtomicInteger(0)
 
     /**
@@ -114,6 +114,7 @@ object ApmClassTransformer {
      * @param config 插件配置。
      */
     fun transformJar(inputJar: File, outputJar: File, config: ApmSlowMethodExtension) {
+        loggedTransformFailures.set(0)
         JarFile(inputJar).use { jarFile ->
             JarOutputStream(FileOutputStream(outputJar)).use { jos ->
                 val entries = jarFile.entries()
@@ -147,6 +148,7 @@ object ApmClassTransformer {
      * @param config 插件配置。
      */
     fun transformDirectory(inputDir: File, outputDir: File, config: ApmSlowMethodExtension) {
+        loggedTransformFailures.set(0)
         outputDir.mkdirs()
         inputDir.walkTopDown().forEach { file ->
             if (file.isFile) {
@@ -285,11 +287,11 @@ object ApmClassTransformer {
      * 插桩效果：
      * ```java
      * void someMethod() {
-     *     ApmSlowMethodTracer.methodEnter("com.example.MyClass#someMethod");
+     *     ApmSlowMethodTracer.methodEnter("com.example.MyClass#someMethod()V");
      *     try {
      *         // 原始方法体
      *     } finally {
-     *         ApmSlowMethodTracer.methodExit("com.example.MyClass#someMethod");
+     *         ApmSlowMethodTracer.methodExit("com.example.MyClass#someMethod()V");
      *     }
      * }
      * ```
@@ -319,7 +321,7 @@ object ApmClassTransformer {
 
         override fun onMethodEnter() {
             super.onMethodEnter()
-            // 注入：ApmSlowMethodTracer.methodEnter("className#methodName")
+            // 注入：ApmSlowMethodTracer.methodEnter("className#methodName+descriptor")
             mv.visitLdcInsn(methodSignature)
             mv.visitMethodInsn(
                 Opcodes.INVOKESTATIC,

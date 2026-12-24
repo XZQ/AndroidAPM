@@ -8,7 +8,7 @@ import org.junit.Test
  * 注：Module 构造函数在属性初始化时通过反射访问 Looper.getMainLooper() 的 mLogging 字段，
  * 且 onStart/onStop 使用 Looper.getMainLooper() 和 SystemClock.uptimeMillis()，
  * 纯 JUnit 环境无主线程 Looper，因此仅测试 Config 层。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  */
 class SlowMethodModuleTest {
 

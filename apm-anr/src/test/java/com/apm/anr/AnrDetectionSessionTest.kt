@@ -2,6 +2,7 @@ package com.apm.anr
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,9 +18,11 @@ class AnrDetectionSessionTest {
         val analyzing = CountDownLatch(1)
         val finishAnalysis = CountDownLatch(1)
         val deliveries = AtomicInteger()
+        // 工作线程上的断言无法让测试失败，等待结果带回测试线程断言。
+        val analysisReleased = AtomicBoolean()
         val analysis = Thread {
             analyzing.countDown()
-            assertTrue(finishAnalysis.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            analysisReleased.set(finishAnalysis.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
             oldSession.handoff { deliveries.incrementAndGet(); true }
         }.apply { start() }
         try {
@@ -30,6 +33,7 @@ class AnrDetectionSessionTest {
             finishAnalysis.countDown()
             analysis.join(TimeUnit.SECONDS.toMillis(TEST_TIMEOUT_SECONDS))
             assertFalse(analysis.isAlive)
+            assertTrue(analysisReleased.get())
             assertEquals(1, deliveries.get())
             assertFalse(oldSession.isActive())
         } finally {

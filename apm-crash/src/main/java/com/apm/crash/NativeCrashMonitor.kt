@@ -87,6 +87,15 @@ object NativeCrashMonitor {
      */
     private const val TOMBSTONE_LOOKBACK_MS = 60_000L
 
+    /** 文本 tombstone 文件名前缀。 */
+    private const val TOMBSTONE_FILE_PREFIX = "tombstone_"
+
+    /** Android 12+ 的 protobuf tombstone 后缀，不能按文本解析。 */
+    private const val TOMBSTONE_PROTOBUF_SUFFIX = ".pb"
+
+    /** tombstone 回溯段标题（比较时忽略大小写以兼容 Android 10 之前的小写写法）。 */
+    private const val TOMBSTONE_BACKTRACE_HEADER = "Backtrace:"
+
     /** 单次读取 tombstone 前缀的字符块大小。 */
     private const val TOMBSTONE_READ_CHUNK_CHARS = 1024
 
@@ -223,9 +232,9 @@ object NativeCrashMonitor {
                 return
             }
 
-            // 查找最近修改的 tombstone 文件
+            // 查找最近修改的 tombstone 文件；Android 12+ 同目录还有 protobuf 版本（*.pb），不能按文本解析
             val recentFile = tombstoneDir.listFiles()
-                ?.filter { it.name.startsWith("tombstone_") }
+                ?.filter { it.name.startsWith(TOMBSTONE_FILE_PREFIX) && !it.name.endsWith(TOMBSTONE_PROTOBUF_SUFFIX) }
                 ?.maxByOrNull { it.lastModified() }
                 ?: return
 
@@ -306,8 +315,8 @@ object NativeCrashMonitor {
                     threadName = nameMatch.groupValues[1]
                 }
             }
-            // 解析 backtrace
-            if (trimmed.startsWith("Backtrace:")) {
+            // 解析 backtrace（Android 10+ 写作 "Backtrace:"，更早版本为小写 "backtrace:"）
+            if (trimmed.startsWith(TOMBSTONE_BACKTRACE_HEADER, ignoreCase = true)) {
                 inBacktrace = true
                 continue
             }

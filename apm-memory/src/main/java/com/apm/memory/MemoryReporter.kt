@@ -1,7 +1,6 @@
 package com.apm.memory
 
 import com.apm.memory.leak.LeakResult
-import com.apm.memory.leak.LeakType
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority

@@ -153,7 +153,7 @@ def module_dependencies() -> str:
         arrow(560, 500, 900, 345, "复用核心"),
         box_svg(Box(70, 510, 260, 140, "apm-plugin", ("included build", "AGP 插桩插件"), "#6D4AA5", "#F8F4FC")),
         arrow(200, 510, 200, 325, "应用构建"),
-        box_svg(Box(790, 500, 300, 160, "build-logic", ("included build", "Android Library 构建约定"), "#52657A", "#F4F6F8")),
+        box_svg(Box(790, 500, 300, 160, "build-logic", ("included build", "构建约定 + 发布策略"), "#52657A", "#F4F6F8")),
         arrow(940, 500, 940, 345, "构建约定", dashed=True),
         pill(70, 765, "箭头指向被调用/依赖侧"),
         pill(430, 765, "uploader 不反向依赖 core", "#B25D16"),

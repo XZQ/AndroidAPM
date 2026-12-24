@@ -1,6 +1,6 @@
 # apm-otel-exporter 模块
 
-> 同步日期：2026-11-15
+> 同步日期：2026-12-24
 
 ## 真实边界
 
@@ -30,6 +30,8 @@ Span/Metric/Log 带：
 
 当事件没有 trace/span id 时，Span exporter 基于事件稳定 `eventId` 生成本地 ID：traceId 为 `SHA-256(eventId)` 前 16 字节、spanId 为 `SHA-256("span:" + eventId)` 前 8 字节的小写十六进制。重复导出同一事件得到相同 ID；不同事件即使来自同一 module/同一毫秒也不会被合并进同一条 trace；traceId 与 spanId 互不派生。这不等于分布式上下文传播。
 
+OTel 数值必须有限：Metric 数据点只对有限数值生成 Gauge，宿主 `Double.NaN`/`Infinity`、可解析为非有限值的字符串（`"NaN"`、`"Infinity"`、`1e400`）以及溢出的大 `BigInteger`/`BigDecimal` 都被跳过；Span attribute 中的非有限 `Float`/`Double` 降级为其字面字符串（`"NaN"`/`"Infinity"`），既不静默丢字段也不直传非法数值。
+
 ## 默认配置
 
 | 配置 | 默认 |
@@ -55,7 +57,7 @@ val mapped = bridge.export(event)
 - 不发送 OTLP HTTP/gRPC。
 - 不管理 BatchSpanProcessor、MetricReader、LogRecordProcessor。
 - 不注入/提取 W3C trace headers。
-- codec v3 重放会恢复受支持标量类型；legacy v1/v2 行仍可能提供 String，宿主映射层需要兼容 schema/coercion。
+- codec v3/v4 重放会恢复受支持标量类型；legacy v1/v2 行仍可能提供 String，宿主映射层需要兼容 schema/coercion。
 
 ## 测试
 

@@ -39,3 +39,4 @@ __pycache__/
 /apm-collector*.properties
 /.local/
 /.workbuddy-ai/
+/.screenshots/

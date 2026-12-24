@@ -1,5 +1,6 @@
 package com.apm.core.diagnostics
 
+import com.apm.model.ApmWireProtocol
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipFile
@@ -88,7 +89,7 @@ class DiagnosticFileStoreTest {
             assertNotNull(zip.getEntry("manifest.json"))
             assertNotNull(zip.getEntry("diagnostics.jsonl"))
             val manifest = zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().use { it.readText() }
-            assertTrue(manifest.contains("\"sdkVersion\":\"0.2.0\""))
+            assertTrue(manifest.contains("\"sdkVersion\":\"${ApmWireProtocol.SDK_VERSION}\""))
             assertTrue(manifest.contains("\"processNames\":[\"com.example\"]"))
             assertTrue(manifest.contains("\"sessionIds\":[\"session\"]"))
             assertTrue(manifest.contains("\"truncated\":false"))

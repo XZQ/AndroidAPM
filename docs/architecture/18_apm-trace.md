@@ -1,6 +1,6 @@
 # apm-trace 模块
 
-> 同步日期：2026-11-15｜默认上报 module：`trace`
+> 同步日期：2026-12-24｜默认上报 module：`trace`
 
 ## 目的
 
@@ -36,7 +36,7 @@ val result = ApmTrace.traced("payment") { span ->
 ## Span 生命周期
 
 - `start` 生成 context 和 start timestamp
-- `setAttribute` 超过 32 项时移除最旧 key
+- `setAttribute` 超过 32 项时移除最旧 key；`maxAttributes` 配置为非正数时忽略所有新属性（含 `setError`/`timeout` 写入的属性），不抛异常
 - `setError` 设置 ERROR 与 error attribute
 - `end` 幂等，记录 end timestamp 并按配置上报
 - `maxSpanDurationMs` 只在 `end` 时标记 `timeout=true`，代码不会自动定时结束 Span

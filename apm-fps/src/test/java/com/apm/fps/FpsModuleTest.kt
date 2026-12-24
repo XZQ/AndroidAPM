@@ -9,7 +9,7 @@ import org.junit.Test
  * 注：FpsModule 构造函数初始化 FpsMonitor（内部依赖 Choreographer/FrameMetrics），
  * 并实现 ActivityLifecycleCallbacks（依赖 Activity/Context），
  * 纯 JUnit 环境无法实例化 Module。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  * 此文件验证 Config 层默认值和自定义值覆盖。
  */
 class FpsModuleTest {

@@ -53,7 +53,10 @@ interface ManagedDynamicConfigProvider : DynamicConfigProvider {
  * 灰度发布控制器。
  * 按功能开关、用户 ID、百分比控制 APM 功能的开启/关闭。
  */
-class GrayReleaseController(private val configProvider: DynamicConfigProvider = DynamicConfigProvider.NOOP) {
+class GrayReleaseController(
+    /** Remote configuration source for feature switches and gray sample rates. */
+    private val configProvider: DynamicConfigProvider = DynamicConfigProvider.NOOP
+) {
     /** 本地功能开关覆盖。优先级高于远程配置。 */
     private val featureFlags = ConcurrentHashMap<String, Boolean>()
 
@@ -98,7 +101,9 @@ class GrayReleaseController(private val configProvider: DynamicConfigProvider = 
             "$FEATURE_KEY_PREFIX$feature$SAMPLE_RATE_KEY_SUFFIX",
             FULL_SAMPLE_RATE
         )
-        if (sampleRate >= FULL_SAMPLE_RATE) {
+        // NaN fails both ordered comparisons below and would otherwise disable the feature for
+        // every subject; treat it like the absent default (full sampling) instead.
+        if (sampleRate >= FULL_SAMPLE_RATE || sampleRate.isNaN()) {
             return true
         }
         // 优先使用稳定 userId，缺失时回退进程级 sessionId；拼接 feature 避免不同功能锁定同一批用户
@@ -128,7 +133,9 @@ class GrayReleaseController(private val configProvider: DynamicConfigProvider = 
      * @return true 表示命中采样
      */
     fun isInSample(userId: String, sampleRate: Float): Boolean {
-        if (sampleRate >= FULL_SAMPLE_RATE) {
+        // NaN fails both ordered comparisons below and would otherwise disable the feature for
+        // every subject; treat it like the absent default (full sampling) instead.
+        if (sampleRate >= FULL_SAMPLE_RATE || sampleRate.isNaN()) {
             return true
         }
         if (sampleRate <= 0.0f) {

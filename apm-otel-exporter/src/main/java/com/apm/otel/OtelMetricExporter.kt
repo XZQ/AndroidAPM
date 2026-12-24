@@ -21,10 +21,11 @@ object OtelMetricExporter {
     /**
      * 将 APM 事件转换为 OTel Metric 数据点列表。
      *
-     * fields 中的每个数值类型字段生成一个独立的 Metric 数据点。
+     * fields 中的每个数值字段（Number，或可解析为数值的字符串）生成一个独立的 Gauge 数据点。
+     * 非有限数值（NaN/Infinity，含溢出的大数与 `"NaN"` 之类字面量）不是合法 OTel 数值，直接跳过。
      *
      * @param event APM 事件
-     * @return Metric 数据点列表，或空列表（非 METRIC 类型或无数值字段）
+     * @return Metric 数据点列表，或空列表（非 METRIC 类型或无可用数值字段）
      */
     fun toMetricData(event: ApmEvent): List<Map<String, Any?>> {
         // 只有 METRIC 类型事件映射为 Metric
@@ -48,7 +49,8 @@ object OtelMetricExporter {
                 is String -> value.toDoubleOrNull()
                 else -> null
             }
-            if (numericValue != null) {
+            // OTel Gauge 只接受有限数值；宿主 NaN/Infinity 与溢出大数不得进入数据点。
+            if (numericValue != null && numericValue.isFinite()) {
                 val attrs = baseAttributes.toMutableMap()
                 attrs["apm.field"] = key
                 dataPoints.add(mapOf(

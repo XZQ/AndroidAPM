@@ -10,7 +10,7 @@ import org.junit.Test
  *
  * 注：IoModule 的 onIoOperation 方法依赖 Looper.myLooper() 和 Looper.getMainLooper()
  * 判断当前线程是否为主线程，纯 JUnit 环境无主线程 Looper，无法测试核心 IO 检测逻辑。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  * 此文件验证 Config 层默认值和自定义值覆盖，以及未启动时 wrapper 直通语义。
  */
 class IoModuleTest {

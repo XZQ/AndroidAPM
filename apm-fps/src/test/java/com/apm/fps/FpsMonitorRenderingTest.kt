@@ -64,4 +64,56 @@ class FpsMonitorRenderingTest {
         assertEquals(0, stats.droppedFrames)
         assertTrue(shouldReportFrameStats(stats, FpsConfig()))
     }
+
+    /** Choreographer fallback: steady VSync frames are not jank, one missed deadline is. */
+    @Test
+    fun `choreographer fallback flags only missed vsync deadlines as jank`() {
+        val vsyncNanos = VSYNC_60HZ_NANOS
+        val startNanos = 1_000_000_000L
+
+        val steadyReports = mutableListOf<FrameStats>()
+        val steady = FpsMonitor(FpsConfig()).apply {
+            setRefreshRate(60f)
+            onFrameStats = steadyReports::add
+        }
+        var steadyNanos = startNanos
+        steady.recordRenderedFrame(steadyNanos)
+        while (steadyReports.isEmpty()) {
+            steadyNanos += vsyncNanos
+            steady.recordRenderedFrame(steadyNanos)
+        }
+        val steadyStats = steadyReports.single()
+        assertEquals(0, steadyStats.jankCount)
+        assertEquals(0, steadyStats.droppedFrames)
+        assertEquals(0, steadyStats.frozenCount)
+
+        val jankReports = mutableListOf<FrameStats>()
+        val janky = FpsMonitor(FpsConfig()).apply {
+            setRefreshRate(60f)
+            onFrameStats = jankReports::add
+        }
+        var jankyNanos = startNanos
+        janky.recordRenderedFrame(jankyNanos)
+        jankyNanos += vsyncNanos
+        janky.recordRenderedFrame(jankyNanos)
+        // Four VSync periods since the previous frame: three dropped frames and one jank.
+        jankyNanos += MISSED_VSYNC_PERIODS * vsyncNanos
+        janky.recordRenderedFrame(jankyNanos)
+        while (jankReports.isEmpty()) {
+            jankyNanos += vsyncNanos
+            janky.recordRenderedFrame(jankyNanos)
+        }
+        val jankStats = jankReports.single()
+        assertEquals(1, jankStats.jankCount)
+        assertEquals(MISSED_VSYNC_PERIODS - 1, jankStats.droppedFrames)
+        assertEquals(0, jankStats.frozenCount)
+    }
+
+    companion object {
+        /** One 60 Hz VSync period in nanoseconds, mirroring the monitor's float frame-duration math. */
+        private const val VSYNC_60HZ_NANOS = (1_000_000_000L / 60f).toLong()
+
+        /** VSync periods spanned by the synthetic janky frame. */
+        private const val MISSED_VSYNC_PERIODS = 4
+    }
 }

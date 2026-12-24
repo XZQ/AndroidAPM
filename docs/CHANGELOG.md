@@ -2,6 +2,28 @@
 
 > 精简索引：只保留每个时间点的结论与影响，逐项证据、命令输出和真机原始数据在链接文档中。README 只描述当前事实；实际状态以源码与 `python tools/verify_ci.py` 为准。
 
+## 2026-12-24
+
+- **第四轮全仓审查：修复 2026-12-20 轮的遗留问题与独立复查发现（公开 ABI 零变化）**。先完整复核上一轮未提交改动并重跑全部门禁，再按本轮通读结论逐项修复：
+  - **隐私回退修复**：`DefaultSanitizationRules` 的 URL token 规则补回复合密钥参数名（`secret_key`/`private_key`/`access_key`/`appkey`/`sign_key`/`encryption_key`/`client_key`，含可选分隔符），`PiiSanitizer` 的字段名后缀集合同步补齐这些复合密钥名。上一轮移除裸 `key=` 修掉了 `monkey=`/`donkey=`/`hotkey=` 误伤，但同时让上述真实密钥不再脱敏；本轮在不恢复裸 `key=` 的前提下补齐。
+  - **OTel 数值边界**：`OtelMetricExporter` 只为有限数值生成 Gauge（此前宿主 `Double.NaN`/`Infinity`、`"NaN"`/`"Infinity"`/`1e400` 字面量与溢出的大 `BigInteger`/`BigDecimal` 会产出非法数据点）；`OtelSpanExporter` 把非有限 `Float`/`Double` attribute 降级为其字面字符串，既不静默丢字段也不直传非法数值。
+  - **core**：`PersistentUploadWorker` 的空闲轮询与退避等待收到非 shutdown 中断时清除标记并继续（此前直接 `running = false`，永久停止本进程唯一的持久 drain 线程并让 claim 滞留到 lease expiry），与 `RetryingApmUploader` 的 drain 循环策略对齐；`StackFingerprinter` 的指纹缓存改为访问序 `LinkedHashMap`，`trimToCapacity` 因此淘汰真正最久未访问的条目（此前命中已有键不改变插入序，刚刷新过的指纹会先被逐出）；构造函数修正独立成行的逗号。
+  - **native**：`apm_crash_jni.c` 的 `capture_backtrace` KDoc 声称使用 `<unwind.h>` 的 `_Unwind_Backtrace`、函数内注释声称使用 `dladdr`，两者均不存在（函数只写固定占位文本），已改写为描述真实行为并删除死 `offset` 累加；信号处理栈上的 `MAX_BACKTRACE_STR_LEN` 由 4096 降为 128，与占位文本实际长度匹配。
+  - **文档**：补上 `CHANGELOG` 2026-12-20 条目指向但缺失的 `HISTORICAL_VERIFICATION.md` 记录；`AGENTS.md`/`README.md`/`Android_APM_项目文档.md` 的已验证基线测试数由 1016/928 更正为实测的 1018/930；本轮改动过的架构文档与 `API_COMPATIBILITY.md` 的「同步日期」统一为 2026-12-24；`.gitignore` 补 `/.screenshots/`。
+  - **测试**：新增复合密钥参数/字段名脱敏回归（同时钉住裸 `key`/`monkey`/`hotkey` 不脱敏）、OTel 非有限数值 metric/span 回归、`StackFingerprinter` 访问序淘汰回归。
+- **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-24 条目。
+
+## 2026-12-20
+
+- **第三轮全仓审查：正确性/一致性/低效/冗余修复（公开 ABI 零变化）**。按 13 个范围逐文件通读全部主源码、测试、C/JNI、构建脚本、Python 工具与文档后修复：
+  - **core**：`UploaderFactory` 的 endpoint scheme 路由改为不区分大小写，与 strict 校验一致（此前 `HTTPS://host` 能通过 strict 校验却被路由到丢弃上传器）；`ProcessEventCoordinator` 改为启动时探测一次 `android.util.Base64` 是否可用，而不是每次解码失败就回退 `java.util.Base64`——此前设备上的损坏 IPC 行也会触发回退，在 minSdk 24/25 上变成 `NoClassDefFoundError` 并终止扫描调度；`DiagnosticRecorder.flush` 不再让 `InterruptedException` 逃逸（此前被中断的关闭线程会中止 shutdown 并让 writer 继续循环）；`freezeEventField` 对宿主 `StringBuilder/StringBuffer` 改为单次 `toString()` 快照，并发修改导致复制失败时降级为 `[unsupported]`，不再把 `StringIndexOutOfBoundsException` 抛进宿主 emit；`DiagnosticSanitizer` 补齐 JSON 引号形式的 `Authorization/Cookie/Set-Cookie` 整值脱敏；`GrayReleaseController`/`isInSample` 对 NaN `sample_rate` 按默认全量处理（此前对所有用户静默关闭功能）；`StackFingerprinter` KDoc 改为描述真实生产用途（只服务 ALERT 聚合，crash/ANR 绕过）。
+  - **uploader/storage/model**：`RetryingApmUploader` 运行期间收到非 shutdown 来源的中断不再终止唯一 drain 线程（此前 `upload()` 持续返回成功却无人发送）；`HttpApmUploader` 构造期校验正数超时；`StoragePriorityMapper` 不再每次调用克隆 `ApmPriority.values()`；移除 `ProtobufWriter.flush()` 及 5 处对 `ByteArrayOutputStream` 的空操作；`pruneExpiredWithResult` 单次读时钟。
+  - **监控模块**：FPS Choreographer 回退只把确实错过 VSync 周期间隔计为 jank（此前 60Hz 每一帧都被 16 ms 阈值误判，`jankCount≈frameCount`）；`NetworkModule.onRequestComplete` 对负耗时/负长度按 0 计，拦截器对 `contentLength()=-1` 记 0 并把读取失败记入 internal error，`contentLength()` 每次响应只读一次；`ApmSpan.setAttribute` 在 `maxAttributes<=0` 时忽略属性而不是 `NoSuchElementException`；`ThreadMonitorModule.blockedStreaks` 改为 `ConcurrentHashMap`（此前停止线程 `clear()` 与采样线程写入无同步）；`CpuJiffiesSampler` 对格式不合法的 `/proc/self/stat` 返回 null 跳过窗口（此前以 0 为基线，下一次采样把进程生命期 jiffies 当作区间增量而误报高 CPU）；`SlowMethodModule` 关闭 `includeStackTrace` 时不再让主线程白等 20 ms 预算；`MemoryModule` 的 `onTrimMemory/onLowMemory` 触发的采样改在采样线程执行（PSS 采集 5~20 ms，此前同步跑在主线程）；`AnrModule` 在 SIGQUIT 确认失败时撤销占位标记（此前在下一个 tick 前若主线程真的阻塞，Watchdog 会判为“已上报”而永不告警）；`NativeCrashMonitor` 兼容小写 `backtrace:` 并跳过 `*.pb`；`ExitReasonCollector` 补 `PACKAGE_STATE_CHANGE/PACKAGE_UPDATED`；`LaunchModule` 的冷启动超时门控对 `enableColdStart=false` 同样生效（与 `LaunchConfig`/文档契约一致），`phaseFirstFrameMs` 钳制为非负；`HprofStripProcessor` 失败记入 `hprof_strip_failed` internal error；`IpcModule.traceBinderCall` 的 finally 遥测隔离异常。
+  - **plugin/native/构建**：`ApmClassTransformer` 的插桩失败告警计数在每次 jar/目录转换入口重置（此前守护进程内跨构建累积，21 次后静默）；`apm_crash_jni.c` 移除未用 include/宏，`jclass`→`jobject` 并修正注释，CMake 去掉未使用的 `dl`；`apm_io_jni.c` 移除只写不读的 `open_time_ns`，修正头注释（xhook 是运行时 dlopen）；示例应用 androidx.test 版本进入 version catalog；移除 `themes.xml` 过期的 `tools:targetApi` 与 benchmark 的空 `buildTypes` 块；`build-logic` 注释补上 `com.apm.release-publish`。
+  - **测试**：`FileEventStoreTest` 重写为真正覆盖 `FileEventStore` 的环形缓冲/落盘/重载/清空（此前从未构造该类）；`ApmDispatcherTest` 关机测试改为断言 `DISPATCHER_SHUTDOWN` 丢弃并去掉 100 ms 固定 sleep；慢方法线程隔离测试真正 `start()` 泄漏线程；FrameMetrics 淘汰分支测试不再先 snapshot；`AnrDetectionSessionTest` 把工作线程断言带回测试线程；ApmSpan 属性上限/setError/timeout 测试补齐有效断言；`HostIntegrationRegistryTest` 用 try/finally 释放线程池并把挂死保护放宽到 30 秒；`DiagnosticFileStoreTest` 不再硬编码 SDK 版本；`RetryPolicyTest` 修正与断言相悖的 KDoc 算术；新增 endpoint 大小写、IPC 坏行隔离、FPS 回退、JSON 引号脱敏、零属性上限、stat 行格式等回归；移除 9 个文件的未使用 import、若干空断言与未用测试夹具。
+  - **文档**：README 的 `traceHttpUrlConnection` 示例参数顺序、占位 endpoint 说明、`io_throughput` 仅 Native 路径；`API_COMPATIBILITY.md` 不再把 internal 的 `checkAt/fingerprintOf` 写成宿主可用；架构文档对齐 sqlite 去重范围、thread-monitor 的 onStop 行为与堆栈范围、Hprof 回退条件与回调线程、network_phase 的 500 字符上限与 slow 门控、负值防御、slow-method 的 `$` 名称跳过与关闭堆栈时的等待语义、init 顺序、schema DDL 与 deprecated `PendingEventStore` API、uploader 线程名/构造期校验/中断处理、协议 64 KiB 下限、remote-config feature 键、trace 非正属性上限、battery 非法 stat 行、crash tombstone 兼容与退出原因、ANR 占位撤销、otel codec v4；`CLAUDE.md` 读取顺序补齐协议文档、服务端清单与 targetSdk；RELEASE_PROCESS 段落归位；HANDOFF/CHANGELOG 死引用改指向历史验证记录；架构图 build-logic 节点文案更新。
+- **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-20 条目。
+
 ## 2026-12-19
 
 - **第二轮全仓审查：正确性/一致性/低效/冗余修复（公开 ABI 零变化）**。逐文件通读全部 25 个模块主源码、4 个 C/JNI 文件、构建脚本、Python 门禁与架构文档后修复：
@@ -37,7 +59,7 @@
   - **IO**：`NativeIoHook` 会话逐出时同步释放 session/Closeable 引用，`onClose` 不再因会话缺失提前返回；`apm_io_jni.c` 的 read/write/close 增加无锁 `in_use`/generation 预检查、每次 generation 只做一次 fstat，并保存 `xhook_unregister` 在注册/ignore/刷新失败时回滚；`IoSession` 标记 deprecated（0.3.0 移除）。
   - **监控模块**：`ThreadMonitorModule` 不再在 `onStop` 清空线程池注册表；`BatteryModule` 首次 CPU 基线经 executor 建立且 `/proc/self/stat` 读失败时跳过窗口，`unregisterReceiver` 异常计入 internal error；`LaunchModule` 未启动时的阶段标记队列上限 256 并在 stop 清空；`ApmSlowMethodTracer` 帧栈改为并行数组（无 `Pair`/装箱/`Stack` 同步），`configureSevereThreshold()` 让 ASM 路径与 Looper 路径共用 severe 阈值；`QueryPlanAnalyzer` 按（数据库名, SQL）用 128 条 LRU 去重，同一慢查询不在每次执行时重复 EXPLAIN；`HttpRemoteConfigTransport` 禁用自动重定向、缺失 `Date` 时以 0 为锚点并移除未使用的 `clock` 参数；`OomMonitor` 对系统 low-memory/trim 边沿触发并附带系统可用内存字段；`MemorySampler` 的 `/proc/self/status` 失败计入 `memory_proc_status`。
   - **低效/冗余**：`PersistentUploadWorker` 在 `pendingCount == 0` 时跳过 prune；`SqliteModule` 堆栈用 `buildString` 并提前截断；`RenderModule` 单次遍历累加视图树；新增 `ApmExecutors.newHandlerThread` 并让 leak check/栈采样统一使用；`ApmClassTransformer` 插桩失败不再静默返回原字节码，改为 Gradle warning（逐条 20 次后汇总）；聚合字段名/统计后缀/IPC 标注键提取为唯一常量来源；`SlowMethodModule.MODULE_NAME_REF` 与私有 `MODULE_NAME` 共享同一常量。
-  - **按兼容策略弃用而非删除**：`ProcessModuleFilter.filterModulesForProcess`、`StackFingerprinter.check/checkAt/DedupResult`、`NativeIoHook.IoSession` 标记 `@Deprecated` 并登记 0.3.0 移除计划。
+  - **按兼容策略弃用而非删除**：`ProcessModuleFilter.filterModulesForProcess`、`StackFingerprinter.check/DedupResult`、`NativeIoHook.IoSession` 标记 `@Deprecated` 并登记 0.3.0 移除计划。
   - **测试对齐**：并发突发回归改为断言“无容量丢弃且每次丢失都有计数”，不再承诺 250 us 有界准入等待在调度器争用下永不超时；`CriticalHandoffPriorityTest` 改为端到端验证每种调用方优先级都被提升为 CRITICAL。
 - **验证**：见 [历史验证记录](HISTORICAL_VERIFICATION.md) 的 2026-12-04 条目。
 
@@ -71,7 +93,7 @@
 - **验证**：24 份 ABI 基线零变化；123 suites / 922 tests（根 Android 117/839、model 5/60、plugin 1/23）全 0 failures/errors/skips；全模块 `lintDebug` 0 error；sample Debug（含 ASM 插桩）与 benchmark Release AndroidTest 编译通过；25 坐标候选与独立 consumer 在严格依赖校验下 clean assembleDebug；四组指纹重建为 473 / 218 / 206 / 281。
 - **同日其他**：compileSdk 35 迁移（ABI 零变化）；补 4 个零覆盖测试文件（全项目 test/main 比 0.62 → 0.64）；删除 `docs/superpowers/` 下 10 个零引用过程文档；全量文档同步；发布候选脏树身份改为 `git diff --binary --no-textconv`，避免 `.docx` 变更触发 Git textconv 对本机 `file` 命令的依赖。
 
-详见 [项目文档](Android_APM_项目文档.md) 的 2026-11-08 条目与 [历史验证记录](HISTORICAL_VERIFICATION.md)。
+逐轮命令输出与真机原始数据见 [历史验证记录](HISTORICAL_VERIFICATION.md)；当前事实见 [项目文档](Android_APM_项目文档.md)。
 
 ## 2026-10-13
 

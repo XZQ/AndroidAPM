@@ -2,7 +2,6 @@ package com.apm.otel
 
 import com.apm.model.ApmEvent
 import com.apm.model.ApmEventKind
-import com.apm.model.ApmPriority
 import com.apm.model.ApmSeverity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -83,6 +82,34 @@ class OtelMetricExporterTest {
         )
         val metrics = OtelMetricExporter.toMetricDataBatch(events)
         assertEquals(3, metrics.size)
+    }
+
+    /** 非有限数值不是合法 OTel Gauge，必须跳过而不是产出 NaN/Infinity 数据点。 */
+    @Test
+    fun nonFiniteValues_areSkipped() {
+        val event = ApmEvent(
+            module = "memory", name = "heap",
+            kind = ApmEventKind.METRIC,
+            fields = mapOf(
+                "finite" to 64.0,
+                "nan" to Double.NaN,
+                "positive_infinity" to Double.POSITIVE_INFINITY,
+                "negative_infinity_float" to Float.NEGATIVE_INFINITY,
+                "nan_text" to "NaN",
+                "infinity_text" to "Infinity",
+                "overflow_text" to "1e400",
+                "overflow_big_integer" to java.math.BigInteger("1" + "0".repeat(400))
+            )
+        )
+
+        val metrics = OtelMetricExporter.toMetricData(event)
+
+        assertEquals(1, metrics.size)
+        assertEquals("apm.memory.heap.finite", metrics.single()["metricName"])
+        metrics.forEach { dataPoint ->
+            val value = dataPoint["value"] as Double
+            assertTrue("Gauge value must stay finite", value.isFinite())
+        }
     }
 
     /** 测试属性包含 scene 和 foreground。 */

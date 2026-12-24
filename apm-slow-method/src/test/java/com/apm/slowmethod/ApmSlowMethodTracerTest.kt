@@ -162,10 +162,10 @@ class ApmSlowMethodTracerTest {
     fun `per-thread stacks are isolated`() {
         ApmSlowMethodTracer.init(thresholdMs = NEVER_THRESHOLD_MS, maxHotMethods = DEFAULT_MAX_HOT_METHODS)
 
-        // 其他线程留下一个悬挂 enter 后退出（不调用 exit）。
+        // 其他线程留下一个悬挂 enter 后退出（不调用 exit）；线程必须真正启动才能污染共享状态（若有的话）。
         val leaker = Thread {
             ApmSlowMethodTracer.methodEnter(METHOD_A)
-        }
+        }.apply { start() }
         leaker.join()
 
         // 本线程不受污染，正常配对。

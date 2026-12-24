@@ -552,13 +552,13 @@ class MainActivity : AppCompatActivity() {
     private fun slowMethodWorkload(durationMs: Long): Long {
         val startedNs = SystemClock.elapsedRealtimeNanos()
         var blackhole = 0
-        while (SystemClock.elapsedRealtimeNanos() - startedNs < durationMs * 1_000_000L) {
+        while (SystemClock.elapsedRealtimeNanos() - startedNs < durationMs * NANOS_PER_MILLISECOND) {
             blackhole = blackhole xor (blackhole + 1)
         }
         if (blackhole == Int.MIN_VALUE) {
             Log.i(SOAK_LOG_TAG, "unreachable")
         }
-        return (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000L
+        return (SystemClock.elapsedRealtimeNanos() - startedNs) / NANOS_PER_MILLISECOND
     }
 
     /** Runs one parent span with two nested child spans through the manual Trace API. */
@@ -666,6 +666,8 @@ class MainActivity : AppCompatActivity() {
         private const val SOAK_TICK_INTERVAL_MS = 1_000L
         /** Milliseconds represented by one second. */
         private const val MILLIS_PER_SECOND = 1_000L
+        /** Nanoseconds represented by one millisecond. */
+        private const val NANOS_PER_MILLISECOND = 1_000_000L
         /** Maximum host run-identity length persisted into events. */
         private const val MAX_SOAK_RUN_ID_LENGTH = 128
         /** Median nearest-rank percentile. */

@@ -63,12 +63,17 @@ class FrameMetricsWindowAccumulatorTest {
     @Test
     fun `delayed count decreases when delayed frame evicted`() {
         val accumulator = FrameMetricsWindowAccumulator(capacity = 1)
+        // 容量 1：第一帧（delayed）在第二帧写入时被淘汰；中间不得 snapshot，否则窗口被重置而走不到淘汰分支。
         accumulator.record(MEASURE_NANOS, DRAW_NANOS, SYNC_NANOS, SWAP_NANOS, delayed = true)
-        assertEquals(1, accumulator.snapshotAndReset()?.delayedFrames)
+        accumulator.record(
+            MEASURE_NANOS * 2, DRAW_NANOS * 2, SYNC_NANOS * 2, SWAP_NANOS * 2, delayed = false
+        )
 
-        // 容量 1：上一帧（delayed）被本帧（非 delayed）淘汰。
-        accumulator.record(MEASURE_NANOS, DRAW_NANOS, SYNC_NANOS, SWAP_NANOS, delayed = false)
-        assertEquals(0, accumulator.snapshotAndReset()?.delayedFrames)
+        val snapshot = accumulator.snapshotAndReset()
+        assertEquals(0, snapshot?.delayedFrames)
+        // 滚动总量只保留最新一帧
+        assertEquals(MEASURE_NANOS * 2, snapshot?.measureLayoutNanos)
+        assertEquals(DRAW_NANOS * 2, snapshot?.drawNanos)
     }
 
     /** 混合 delayed 帧时窗口内计数精确。 */

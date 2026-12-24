@@ -178,6 +178,8 @@ internal class ExitReasonCollector(
         REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
         REASON_OTHER -> "OTHER"
         REASON_FREEZER -> "FREEZER"
+        REASON_PACKAGE_STATE_CHANGE -> "PACKAGE_STATE_CHANGE"
+        REASON_PACKAGE_UPDATED -> "PACKAGE_UPDATED"
         else -> "UNKNOWN"
     }
 
@@ -257,5 +259,9 @@ internal class ExitReasonCollector(
         private const val REASON_OTHER = 13
         /** 进程冻结（API 31+）。 */
         private const val REASON_FREEZER = 14
+        /** 包状态变更导致进程被杀（API 30 常量）。 */
+        private const val REASON_PACKAGE_STATE_CHANGE = 15
+        /** 包更新导致进程被杀（API 30 常量）。 */
+        private const val REASON_PACKAGE_UPDATED = 16
     }
 }

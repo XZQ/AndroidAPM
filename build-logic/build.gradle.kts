@@ -1,4 +1,5 @@
-// 编译 precompiled script convention plugin（com.apm.android-library）。
+// 编译 precompiled script 约定插件：com.apm.android-library（Android library 公共配置）
+// 与 com.apm.release-publish（POM/仓库/签名发布策略）。
 plugins {
     `kotlin-dsl`
 }

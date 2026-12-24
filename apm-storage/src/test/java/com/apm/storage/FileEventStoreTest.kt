@@ -1,153 +1,128 @@
 package com.apm.storage
 
-import com.apm.model.*
-import org.junit.Assert.*
+import com.apm.model.ApmEvent
+import com.apm.model.ApmEventKind
+import com.apm.model.ApmSeverity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import java.io.File
 
 /**
- * FileEventStore 单元测试。
- * 验证环形缓冲区、文件读写、边界条件。
- *
- * 注意：由于 FileEventStore 依赖 Android Context，
- * 这些测试验证的是逻辑正确性，实际 Android 集成需在 instrumented test 中验证。
+ * FileEventStore 单元测试（Robolectric 提供应用私有目录）。
+ * 验证环形缓冲、文件持久化、跨实例重载与清空。
  */
+@RunWith(RobolectricTestRunner::class)
 class FileEventStoreTest {
 
-    // --- 逻辑验证（不依赖 Android Context）---
-
-    /** 验证 EventStore 接口方法签名存在。 */
+    /** 追加的事件以单行 line protocol 落盘，readRecent 最新在前。 */
     @Test
-    fun `EventStore interface has required methods`() {
-        val methods = EventStore::class.java.methods.map { it.name }
-        assertTrue("Should have append", methods.contains("append"))
-        assertTrue("Should have readRecent", methods.contains("readRecent"))
-        assertTrue("Should have clear", methods.contains("clear"))
+    fun `append persists one line per event and readRecent returns newest first`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = FileEventStore(context)
+
+        appendNamed(store, "e1", "e2", "e3")
+
+        val recent = store.readRecent(10)
+        assertEquals(listOf("e3", "e2", "e1"), recent.map(::eventName))
+        val persisted = eventFile(context).readLines()
+        // 环形缓冲按行分割：每条事件恰好占一行，line protocol 自身不得含换行
+        assertEquals(recent.size, persisted.size)
+        assertEquals(recent, persisted.reversed())
     }
 
-    /** 验证 ApmEvent toLineProtocol 序列化后不包含换行符。 */
+    /** 超过 maxLines 后内存环形缓冲淘汰最旧事件，周期性重写同步裁剪文件。 */
     @Test
-    fun `line protocol output has no newlines`() {
-        val event = ApmEvent(
-            module = "test",
-            name = "unit_test",
-            kind = ApmEventKind.METRIC,
-            severity = ApmSeverity.INFO,
-            processName = "com.test",
-            threadName = "main",
-            fields = mapOf("key" to "value")
-        )
-        val line = event.toLineProtocol()
-        // 环形缓冲区按行分割，line protocol 不能包含换行
-        assertFalse("Line protocol should not contain newlines", line.contains("\n"))
-        assertFalse("Line protocol should not contain carriage returns", line.contains("\r"))
+    fun `ring buffer evicts the oldest lines beyond maxLines`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = FileEventStore(context, maxLines = SMALL_RING_CAPACITY)
+
+        appendNamed(store, "e1", "e2", "e3", "e4", "e5")
+        assertEquals(listOf("e5", "e4", "e3"), store.readRecent().map(::eventName))
+
+        // 文件重写按追加次数触发；再追加到恰好满一个重写周期后，文件只剩环形缓冲内的行
+        val untilRewrite = FILE_REWRITE_INTERVAL - INITIAL_APPEND_COUNT
+        for (index in 1..untilRewrite) {
+            appendNamed(store, "bulk$index")
+        }
+        val persisted = eventFile(context).readLines()
+        assertEquals(SMALL_RING_CAPACITY, persisted.size)
+        assertEquals(store.readRecent(), persisted.reversed())
     }
 
-    /** 验证 line protocol 格式包含必要字段。 */
+    /** 新实例在首次访问时从文件尾部重载最近 maxLines 行。 */
     @Test
-    fun `line protocol contains required fields`() {
-        val event = ApmEvent(
-            module = "memory",
-            name = "snapshot",
-            kind = ApmEventKind.METRIC,
-            severity = ApmSeverity.WARN,
-            processName = "com.example",
-            threadName = "main",
-            fields = mapOf("heapUsed" to 100L, "scene" to "MainActivity")
-        )
-        val line = event.toLineProtocol()
-        // line protocol 格式：measurement,tag1=val1 field1=val1 field2=val2
-        assertTrue("Should contain module name", line.contains("memory"))
-        assertTrue("Should contain event name", line.contains("snapshot"))
-        assertTrue("Should contain severity", line.contains("WARN"))
+    fun `new instance reloads the most recent lines from the file`() {
+        val context = RuntimeEnvironment.getApplication()
+        appendNamed(FileEventStore(context), "e1", "e2", "e3")
+
+        val reloaded = FileEventStore(context, maxLines = SMALL_RING_CAPACITY - 1)
+
+        assertEquals(listOf("e3", "e2"), reloaded.readRecent().map(::eventName))
     }
 
-    /** 验证不同 severity 级别的 line protocol 格式一致。 */
+    /** clear 同时清空内存与文件，之后 readRecent 为空。 */
     @Test
-    fun `line protocol format consistent across severities`() {
-        for (severity in ApmSeverity.values()) {
-            val event = ApmEvent(
-                module = "test",
-                name = "check",
-                kind = ApmEventKind.ALERT,
-                severity = severity,
-                processName = "proc",
-                threadName = "thread"
-            )
-            val line = event.toLineProtocol()
-            assertNotNull("Line should not be null for $severity", line)
-            assertTrue("Line should not be empty for $severity", line.isNotEmpty())
+    fun `clear truncates memory and the backing file`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = FileEventStore(context)
+        appendNamed(store, "e1", "e2")
+        assertTrue(eventFile(context).length() > 0L)
+
+        store.clear()
+
+        assertTrue(store.readRecent().isEmpty())
+        assertEquals(0L, eventFile(context).length())
+    }
+
+    /** 非正数 limit 不返回任何行；无参调用使用接口默认 limit。 */
+    @Test
+    fun `readRecent rejects non positive limits and supports the default limit`() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = FileEventStore(context)
+        appendNamed(store, "e1", "e2")
+
+        assertTrue(store.readRecent(0).isEmpty())
+        assertTrue(store.readRecent(-1).isEmpty())
+        assertEquals(listOf("e2", "e1"), store.readRecent().map(::eventName))
+    }
+
+    /** 追加若干带名称的测试事件。 */
+    private fun appendNamed(store: FileEventStore, vararg names: String) {
+        for (name in names) {
+            store.append(testEvent(name))
         }
     }
 
-    /** 验证 fields 为空时仍能正常序列化。 */
-    @Test
-    fun `line protocol handles empty fields`() {
-        val event = ApmEvent(
-            module = "test",
-            name = "empty",
-            kind = ApmEventKind.METRIC,
-            severity = ApmSeverity.DEBUG,
-            processName = "p",
-            threadName = "t",
-            fields = emptyMap()
-        )
-        val line = event.toLineProtocol()
-        assertNotNull("Should serialize with empty fields", line)
-    }
+    /** 从 line protocol 中取回事件名称（`name=<值>|`，字段值不带引号）。 */
+    private fun eventName(line: String): String = line.substringAfter("name=").substringBefore('|')
 
-    /** 验证 fields 包含特殊字符时的序列化。 */
-    @Test
-    fun `line protocol handles special characters in fields`() {
-        val event = ApmEvent(
-            module = "test",
-            name = "special",
-            kind = ApmEventKind.METRIC,
-            severity = ApmSeverity.INFO,
-            processName = "p",
-            threadName = "t",
-            fields = mapOf(
-                "path" to "/data/data/com.example/files/test.db",
-                "message" to "hello world"
-            )
-        )
-        val line = event.toLineProtocol()
-        assertNotNull("Should handle path slashes", line)
-        assertTrue("Should contain path value", line.contains("com.example"))
-    }
+    /** 事件文件路径，与 FileEventStore 的常量保持一致。 */
+    private fun eventFile(context: android.content.Context): File =
+        File(context.filesDir, "apm/events.log")
 
-    /** 验证 FileEventStore 构造参数 maxLines 可自定义。 */
-    @Test
-    fun `FileEventStore accepts custom maxLines`() {
-        // 验证构造函数接受 maxLines 参数（实际文件操作需 Android Context，这里验证签名）
-        val constructors = FileEventStore::class.java.declaredConstructors
-        assertTrue("Should have at least one constructor", constructors.isNotEmpty())
-        // 验证存在双参数构造函数 (Context, maxLines)
-        val twoParamCtor = constructors.any { it.parameterCount == 2 }
-        assertTrue("Should have two-parameter constructor (Context, maxLines)", twoParamCtor)
-    }
+    /** 构造一个最小 METRIC 事件。 */
+    private fun testEvent(name: String): ApmEvent = ApmEvent(
+        module = "test",
+        name = name,
+        kind = ApmEventKind.METRIC,
+        severity = ApmSeverity.INFO,
+        processName = "com.test",
+        threadName = "main",
+        fields = mapOf("key" to "value")
+    )
 
-    /** 验证 ApmEvent 序列化后长度合理（不超过 10000 字符）。 */
-    @Test
-    fun `line protocol output length is reasonable`() {
-        val event = ApmEvent(
-            module = "test",
-            name = "length_check",
-            kind = ApmEventKind.METRIC,
-            severity = ApmSeverity.INFO,
-            processName = "com.example.app",
-            threadName = "main",
-            fields = mapOf("key1" to "value1", "key2" to 123L, "key3" to true)
-        )
-        val line = event.toLineProtocol()
-        assertTrue("Line should be non-empty", line.isNotEmpty())
-        assertTrue("Line should be shorter than 10000 chars", line.length < 10000)
-    }
+    companion object {
+        /** 小环形缓冲容量，便于用少量事件触发淘汰。 */
+        private const val SMALL_RING_CAPACITY = 3
 
-    /** 验证 EventStore 接口默认 readRecent limit 为 20。 */
-    @Test
-    fun `EventStore readRecent has default limit 20`() {
-        val method = EventStore::class.java.getDeclaredMethod("readRecent", Int::class.java)
-        // 验证参数类型正确
-        assertEquals("Parameter type should be Int", Int::class.java, method.parameterTypes[0])
+        /** 淘汰测试在触发重写前先追加的事件数。 */
+        private const val INITIAL_APPEND_COUNT = 5
+
+        /** FileEventStore 每多少次追加重写一次文件。 */
+        private const val FILE_REWRITE_INTERVAL = 50
     }
 }

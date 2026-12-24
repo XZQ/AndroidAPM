@@ -8,7 +8,8 @@
  * - close → 按本次 close 的 generation 清理会话（close 本身不计入 syscall 耗时，也不回调 Java）
  *
  * 使用 xhook/bhook 库进行 PLT Hook。
- * 编译依赖：libxhook.a 或 libbhook.a
+ * 运行时按需 dlopen 宿主打包的可选 libxhook.so；缺失时抛 UnsatisfiedLinkError，
+ * 由 Java 层降级为代理流路径。本库自身不链接 xhook。
  */
 
 #include <jni.h>
@@ -133,8 +134,6 @@ static xhook_unregister_t s_xhook_unregister = NULL;
 typedef struct {
     /** 文件路径。 */
     char path[MAX_PATH_LENGTH];
-    /** 打开时间（纳秒）。 */
-    long long open_time_ns;
     /** 是否已使用（有效数据）；原子访问让无会话 fd 的快路径无需全局锁。 */
     atomic_int in_use;
     /** Monotonic session generation protecting fd reuse races. */
@@ -609,13 +608,10 @@ int hooked_open(const char *pathname, int flags, ...) {
     int fd = s_orig_open(pathname, flags, mode);
 
     if (should_record_io() && fd >= 0 && is_valid_fd(fd)) {
-        long long start_ns = get_time_ns();
-
         /* 记录 IO 会话 */
         pthread_mutex_lock(&s_sessions_mutex);
         io_session_t *session = &s_io_sessions[fd];
         copy_path_for_session(pathname, session->path);
-        session->open_time_ns = start_ns;
         atomic_store(&session->in_use, 1);
         atomic_store(&session->generation, next_session_generation_locked());
         atomic_store(&session->validated, 0);
@@ -643,13 +639,10 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     int fd = s_orig_openat(dirfd, pathname, flags, mode);
 
     if (should_record_io() && fd >= 0 && is_valid_fd(fd)) {
-        long long start_ns = get_time_ns();
-
         /* 记录 IO 会话 */
         pthread_mutex_lock(&s_sessions_mutex);
         io_session_t *session = &s_io_sessions[fd];
         copy_path_for_session(pathname, session->path);
-        session->open_time_ns = start_ns;
         atomic_store(&session->in_use, 1);
         atomic_store(&session->generation, next_session_generation_locked());
         atomic_store(&session->validated, 0);
@@ -881,12 +874,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
  * 通过 xhook 注册对 libc.so 中 open/openat/read/write/close 的 PLT Hook。
  *
  * @param env JNIEnv 指针
- * @param clazz 调用类的 jclass
+ * @param thiz this 对象（Kotlin 侧 external fun 是实例方法，JNI 传入 jobject）
  */
 JNIEXPORT void JNICALL
 Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
         JNIEnv *env,
-        jclass clazz) {
+        jobject thiz) {
     if (atomic_load(&s_hooks_installed)) {
         atomic_store(&s_recording_enabled, 1);
         LOG_D("IO hooks already patched, recording re-enabled");
@@ -998,12 +991,12 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
  * s_orig_xxx 函数指针继续有效，因此调用链不会断裂。
  *
  * @param env JNIEnv 指针
- * @param clazz 调用类的 jclass
+ * @param thiz this 对象（Kotlin 侧 external fun 是实例方法，JNI 传入 jobject）
  */
 JNIEXPORT void JNICALL
 Java_com_apm_io_NativeIoHook_nativeUninstallIoHooks(
         JNIEnv *env,
-        jclass clazz) {
+        jobject thiz) {
     if (!atomic_load(&s_hooks_installed) || !atomic_load(&s_recording_enabled)) {
         LOG_D("IO hooks not installed, nothing to uninstall");
         return;

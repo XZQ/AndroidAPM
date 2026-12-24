@@ -8,7 +8,7 @@ import org.junit.Test
  *
  * 注：GcMonitorModule 构造函数内属性初始化使用 Handler(Looper.getMainLooper()),
  * 纯 JUnit 环境无主线程 Looper，因此无法实例化 Module。
- * Module 集成测试应在 Android Instrumentation 环境中执行。
+ * 需要 Looper/Activity 的模块行为由 Robolectric 集成测试（如同模块的 *LifecycleTest）覆盖。
  * 此文件验证 Config 层默认值和自定义值覆盖。
  */
 class GcMonitorModuleTest {

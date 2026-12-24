@@ -209,8 +209,12 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
         }
     }
 
-    /** Records one actual rendered-frame timestamp from either supported callback source. */
-    private fun recordRenderedFrame(frameTimeNanos: Long, fromFrameMetrics: Boolean = false) {
+    /**
+     * Records one actual rendered-frame timestamp from either supported callback source.
+     *
+     * Internal so tests can drive the Choreographer fallback semantics without a VSync source.
+     */
+    internal fun recordRenderedFrame(frameTimeNanos: Long, fromFrameMetrics: Boolean = false) {
         if (lastFrameTimeNanos > 0L) {
             // Calculate the actual interval rather than assuming the display refresh period.
             val intervalNanos = frameTimeNanos - lastFrameTimeNanos
@@ -240,10 +244,12 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
                     }
                 }
 
+                // Choreographer fallback: only a missed VSync deadline is jank evidence. A steady
+                // 60 Hz interval (16.67 ms) already meets the 16 ms floor once truncated to ms.
                 if (intervalMs >= config.frozenThresholdMs) {
                     frozenCount++
                     jankCount++
-                } else if (intervalMs >= config.jankThresholdMs) {
+                } else if (dropped > 0 && intervalMs >= config.jankThresholdMs) {
                     jankCount++
                 }
             }

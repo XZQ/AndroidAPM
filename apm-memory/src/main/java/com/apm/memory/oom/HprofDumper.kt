@@ -100,7 +100,8 @@ internal class HprofDumper(
 
     /**
      * dump 执行逻辑。
-     * 优先使用 fork 子进程 dump（无 STW），失败时降级为直接 dump。
+     * 优先使用 fork 子进程 dump（无 STW）；仅 JNI 库缺失或 `fork()` 本身失败时降级为直接 dump，
+     * 子进程超时/异常退出则删除本次产物且不回退。
      * 流程：生成文件 → dump → 可选 strip → 上报文件事件。
      */
     private fun dumpInternal(reason: String) {

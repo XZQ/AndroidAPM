@@ -1,7 +1,6 @@
 package com.apm.uploader
 
 import com.apm.model.ApmEvent
-import com.apm.model.ApmPriority
 import java.util.concurrent.Executors
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -310,8 +309,12 @@ class RetryingApmUploader(
                 uploadBatchAttempt(batch.toList())
             } catch (_: InterruptedException) {
                 if (running) {
-                    Thread.currentThread().interrupt()
-                    break
+                    // Only shutdown may interrupt this worker on purpose. A stray interrupt must not
+                    // kill the only drain thread while uploads are still accepted; clear the flag so
+                    // the next delegate exchange is not aborted, then keep draining.
+                    Thread.interrupted()
+                    logger.w("Upload worker interrupted unexpectedly; continuing to drain")
+                    continue
                 }
                 // shutdown wakes the worker; continue draining accepted events.
             }

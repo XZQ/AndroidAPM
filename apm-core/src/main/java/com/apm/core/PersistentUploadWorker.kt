@@ -272,17 +272,18 @@ internal class PersistentUploadWorker(
     /** Waits against a monotonic deadline; new-work signals cannot shorten endpoint backoff. */
     private fun awaitRetryDeadline(delayMs: Long) {
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMs)
-        try {
-            while (running) {
-                val remainingNanos = deadlineNanos - System.nanoTime()
-                if (remainingNanos <= 0L) return
+        while (running) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) return
+            try {
                 TimeUnit.NANOSECONDS.sleep(remainingNanos)
-            }
-        } catch (_: InterruptedException) {
-            // shutdownNow is the cancellation signal; other interruptions must not create a hot loop.
-            if (running) {
-                running = false
-                Thread.currentThread().interrupt()
+            } catch (_: InterruptedException) {
+                if (!running) return
+                // Only shutdownNow may interrupt this worker on purpose. A stray interrupt must not
+                // stop the only durable drain thread while rows are still claimable; clear the flag
+                // so the next statement or transport exchange is not aborted, then keep waiting.
+                Thread.interrupted()
+                logger.w("Persistent upload worker interrupted unexpectedly; continuing to wait")
             }
         }
     }
@@ -326,10 +327,13 @@ internal class PersistentUploadWorker(
         try {
             wakeSignal.poll(timeoutMs.coerceAtLeast(MIN_RETRY_WAIT_MS), TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
-            if (running) {
-                running = false
-                Thread.currentThread().interrupt()
+            if (!running) {
+                return
             }
+            // Only shutdownNow may interrupt this worker on purpose; a stray interrupt must not stop
+            // the only durable drain thread. Clear the flag and let the loop claim again.
+            Thread.interrupted()
+            logger.w("Persistent upload worker interrupted unexpectedly; continuing to poll")
         }
     }
 

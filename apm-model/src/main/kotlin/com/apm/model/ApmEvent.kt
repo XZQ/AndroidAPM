@@ -26,7 +26,7 @@ enum class ApmSeverity {
 
 /**
  * APM 统一事件模型。
- * 所有模块通过 [com.apm.core.Apm.emit] 构造此对象，
+ * 所有模块通过 `Apm.emit` 构造此对象，
  * 经过分发器存储和上传。
  */
 data class ApmEvent(

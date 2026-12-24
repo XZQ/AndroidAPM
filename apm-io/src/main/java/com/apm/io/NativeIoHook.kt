@@ -703,7 +703,7 @@ class NativeIoHook(private val config: IoConfig) {
     /**
      * 安装 Native PLT Hook。
      * 通过 JNI 拦截 libc 的 open/read/write/close 函数。
-     * 需要预编译的 libapm-io.so 库。
+     * 依赖 SDK 自带的 libapm-io.so，以及宿主可选打包的 libxhook.so；任一缺失时保持 Java 代理路径。
      */
     private fun installNativePltHook() {
         // Native 不可用时保持 false，调用方继续使用 Java 代理路径。

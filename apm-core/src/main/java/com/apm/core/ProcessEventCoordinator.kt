@@ -714,10 +714,9 @@ class ProcessEventCoordinator internal constructor(
      * @return Base64 text without line wraps
      */
     private fun encodePayload(payload: ByteArray): String {
-        return try {
+        return if (ANDROID_BASE64_AVAILABLE) {
             Base64.encodeToString(payload, Base64.NO_WRAP)
-        } catch (_: RuntimeException) {
-            // Local JVM unit tests use Android stubs, so fall back to a small local codec there.
+        } else {
             encodePayloadFallback(payload)
         }
     }
@@ -725,23 +724,23 @@ class ProcessEventCoordinator internal constructor(
     /**
      * Decodes payload from one IPC line.
      *
+     * On a device the Android codec throws [IllegalArgumentException] for a corrupt line, which
+     * the caller isolates as a bad line; the API 26 JDK codec is never reached on minSdk 24/25.
+     *
      * @param line Base64 text without line wraps
      * @return binary event payload
      */
     private fun decodePayload(line: String): ByteArray {
-        return try {
+        return if (ANDROID_BASE64_AVAILABLE) {
             Base64.decode(line, Base64.NO_WRAP)
-        } catch (_: RuntimeException) {
-            // Local JVM unit tests use Android stubs, so fall back to a small local codec there.
+        } else {
             decodePayloadFallback(line)
         }
     }
 
     /**
      * Encodes bytes with standard Base64 without line wrapping.
-     * 仅 JVM 单元测试路径可达（设备上 android.util.Base64 恒可用且优先命中，
-     * 本方法只在其抛 RuntimeException 的 Android 桩环境执行），
-     * 因此 java.util.Base64 的 API 26 要求不影响 minSdk 24 设备。
+     * 仅在 [ANDROID_BASE64_AVAILABLE] 为 false 的 android.jar 桩环境（纯 JVM 单元测试）执行。
      *
      * @param payload binary event payload
      * @return Base64 text
@@ -753,7 +752,7 @@ class ProcessEventCoordinator internal constructor(
 
     /**
      * Decodes standard Base64 text without line wrapping.
-     * 仅 JVM 单元测试路径可达（同 [encodePayloadFallback] 的可达性说明）。
+     * 仅在 [ANDROID_BASE64_AVAILABLE] 为 false 的 android.jar 桩环境（纯 JVM 单元测试）执行。
      *
      * @param line Base64 text
      * @return decoded bytes
@@ -937,5 +936,18 @@ class ProcessEventCoordinator internal constructor(
         private const val SHUTDOWN_TIMEOUT_MS = 1_000L
         /** Global file sequence used to avoid filename collisions within one process. */
         private val FILE_SEQUENCE = AtomicLong()
+        /**
+         * Whether the Android Base64 codec is real in this runtime.
+         *
+         * Decided once by probing instead of per call: android.jar stubs throw for every call, so
+         * a per-call fallback would also swallow the [IllegalArgumentException] a real codec raises
+         * for a corrupt line and then hit the API 26 JDK codec on minSdk 24/25 devices.
+         */
+        private val ANDROID_BASE64_AVAILABLE: Boolean = try {
+            Base64.encodeToString(ByteArray(0), Base64.NO_WRAP)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
     }
 }

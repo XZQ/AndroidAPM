@@ -25,8 +25,9 @@ import java.util.concurrent.TimeUnit
  *
  * 监控策略：
  * 1. 注册电量变化广播，跟踪电量下降速度
- * 2. 跟踪活跃 WakeLock 的持有时长
- * 3. 检测 GPS/Sensor 等高耗电硬件的持续使用
+ * 2. 通过宿主回调跟踪活跃 WakeLock 的持有时长
+ * 3. 通过宿主回调检测 GPS/Alarm 等高耗电硬件的持续使用
+ * 4. 后台采样 /proc/self/stat，检测持续高 CPU 占用
  */
 class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmModule {
 

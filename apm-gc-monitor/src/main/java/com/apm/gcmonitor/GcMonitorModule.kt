@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * 定期采集 GC 次数和耗时，检测高频 GC 导致的卡顿。
  *
  * 监控策略：
- * 1. 定期读取 Debug.getRuntimeStat 获取 GC 统计
+ * 1. 定期读取 Debug.getRuntimeStat 获取 ART GC 累计计数（次数、耗时、分配/回收字节）
  * 2. 对比前后两次快照，计算窗口内 GC 增量
  * 3. GC 次数飙升 / GC 耗时占比过高 / Heap 快速增长 时告警
  *

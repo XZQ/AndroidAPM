@@ -593,8 +593,9 @@ class SQLiteEventStore(
     @Synchronized
     override fun pruneExpiredWithResult(maxRetryCount: Int, maxAgeMs: Long): EventStorePruneResult {
         val db = dbHelper.writableDatabase
-        val oldestAllowedTimestamp = System.currentTimeMillis() - maxAgeMs
+        // One clock read per prune keeps the age cutoff and the lease check on the same instant.
         val nowMs = System.currentTimeMillis()
+        val oldestAllowedTimestamp = nowMs - maxAgeMs
         val selection = "($COLUMN_RETRY_COUNT >= ? OR $COLUMN_TIMESTAMP < ?) AND " +
             "($COLUMN_LEASE_OWNER IS NULL OR $COLUMN_LEASE_EXPIRES_AT <= ?)"
         val selectionArgs = arrayOf(

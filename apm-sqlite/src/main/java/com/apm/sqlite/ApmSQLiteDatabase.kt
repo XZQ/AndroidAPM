@@ -155,23 +155,16 @@ class ApmSQLiteDatabase(
      * 计时执行并上报。
      *
      * @param sql 上报用的 SQL 概要
-     * @param affectedRows 受影响行数（查询类为 0）
      * @param block 实际数据库操作
      * @return 操作结果
      */
-    private inline fun <T> timed(
-        sql: String,
-        affectedRows: Int = 0,
-        queryPlanSql: String? = null,
-        queryPlanArgs: Array<String>? = null,
-        block: () -> T
-    ): T {
+    private inline fun <T> timed(sql: String, block: () -> T): T {
         val startMs = ApmClock.monotonicTimeMillis()
         try {
             return block()
         } finally {
             // 无论成功失败都上报耗时（失败的慢操作同样有诊断价值）
-            report(sql, startMs, affectedRows, queryPlanSql, queryPlanArgs)
+            report(sql, startMs, affectedRows = 0)
         }
     }
 
@@ -198,18 +191,16 @@ class ApmSQLiteDatabase(
      * 上报一次 SQL 执行。
      *
      * @param sql SQL 概要
-     * @param startMs 开始时间（elapsedRealtime）
+     * @param startMs 单调时钟起点（[ApmClock.monotonicTimeMillis]）
      * @param affectedRows 受影响行数
      */
     private fun report(
         sql: String,
         startMs: Long,
-        affectedRows: Int,
-        queryPlanSql: String? = null,
-        queryPlanArgs: Array<String>? = null
+        affectedRows: Int
     ) {
         val durationMs = ApmClock.elapsedMillisSince(startMs)
-        reportDuration(sql, durationMs, affectedRows, queryPlanSql, queryPlanArgs)
+        reportDuration(sql, durationMs, affectedRows)
     }
 
     /** Routes an already measured operation to the appropriate module entry point. */

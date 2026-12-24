@@ -42,22 +42,22 @@ internal class AndroidApmLogger(
     internal val debugOutputEnabled: Boolean
         get() = enabled
 
+    /** 输出调试日志；仅在开启调试模式时输出，避免线上性能开销。 */
     override fun d(message: String) {
-        // 仅在开启调试模式时输出，避免线上性能开销
         if (enabled) {
             Log.d(TAG, message)
             diagnostics?.record(DiagnosticLevel.DEBUG, component, null, message, null)
         }
     }
 
+    /** 输出警告日志；警告始终输出，不丢弃。 */
     override fun w(message: String) {
-        // 警告始终输出，不丢弃
         Log.w(TAG, message)
         diagnostics?.record(DiagnosticLevel.WARN, component, null, message, null)
     }
 
+    /** 输出错误日志；错误始终输出，附带异常堆栈便于排查。 */
     override fun e(message: String, throwable: Throwable?) {
-        // 错误始终输出，附带异常堆栈便于排查
         Log.e(TAG, message, throwable)
         diagnostics?.record(DiagnosticLevel.ERROR, component, null, message, throwable)
     }

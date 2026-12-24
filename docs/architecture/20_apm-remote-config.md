@@ -1,6 +1,6 @@
 # apm-remote-config 模块架构
 
-> 同步日期：2026-12-04
+> 同步日期：2026-12-24
 
 ## 1. 职责与依赖
 
@@ -102,6 +102,7 @@ LKG、ETag、可信时间与最高 revision 按 endpoint、appId、environment�
 |---|---|
 | `apm.enabled` | `Apm.shouldModuleRun` 全局 kill switch |
 | `apm.module.<module>.enabled` | 单模块生命周期 |
+| `apm.feature.<feature>.enabled` / `.sample_rate` | `GrayReleaseController.isEnabled`：模块灰度总开关与万分位确定性采样（`sample_rate` 为 NaN 时按默认全量处理） |
 | `apm.sampling.default_basis_points` | dispatcher 默认采样 |
 | `apm.sampling.<module>[.<event>].basis_points` | 模块/事件采样覆盖 |
 | `apm.rate_limit.default_events_per_window` / `default_window_ms` | dispatcher 默认限流 |

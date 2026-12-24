@@ -131,6 +131,9 @@ class HttpApmUploader(
         require(maxBatchBytes in 1..MAX_BATCH_BYTES) {
             "maxBatchBytes must be between 1 and $MAX_BATCH_BYTES"
         }
+        // HttpURLConnection rejects non-positive timeouts per request; fail once at construction.
+        require(connectTimeoutMs > 0) { "connectTimeoutMs must be positive" }
+        require(readTimeoutMs > 0) { "readTimeoutMs must be positive" }
     }
 
     /**

@@ -1,6 +1,6 @@
 # apm-ipc 模块
 
-> 同步日期：2026-07-11｜模块名：`ipc`
+> 同步日期：2026-12-24｜模块名：`ipc`
 
 ## 目的与入口
 
@@ -11,6 +11,8 @@ module.traceBinderCall(interfaceName, methodName) { service.call() }
 // 或已有计时点：
 module.onBinderCallComplete(interfaceName, methodName, durationMs)
 ```
+
+`traceBinderCall` 在 finally 中记录耗时，遥测异常只记入 `ipc_callback` internal error，不会替换宿主调用自身的返回值或异常。
 
 公共 Android API 没有通用 Binder proxy/native hook 安装路径；显式 wrapper 保留返回值与异常语义。
 

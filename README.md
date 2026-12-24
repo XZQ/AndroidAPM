@@ -38,7 +38,7 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
 
 ## 当前基线
 
-基线日期：2026-12-19。
+基线日期：2026-12-24。
 
 | 项 | 值 |
 |---|---|
@@ -47,7 +47,7 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
 | Android | compileSdk 36 / minSdk 24 / targetSdk 34，Java 21 字节码 |
 | 消费方下限 | AAR 元数据 `minCompileSdk=36`；`com.apm:apm-plugin` 随附 AGP 9.5.2 → 接入方须 AGP 9.x、JDK 21 |
 | 规模 | 27 个构建单元（25 个 subproject + 2 个 included build）、170 个主源码文件、132 个 Gradle 测试/benchmark 源文件，另有 5 个 Python 测试文件 |
-| 测试 | 133 suites / 1016 tests（根 Android 127/928、model 5/65、plugin 1/23）+ 61 项 Python 测试，0 failures / 0 errors / 0 skips |
+| 测试 | 133 suites / 1023 tests（根 Android 127/935、model 5/65、plugin 1/23）+ 61 项 Python 测试，0 failures / 0 errors / 0 skips |
 | 门禁 | `python tools/verify_ci.py`：公开 ABI、四组依赖指纹、发布候选、隔离 consumer、强制重跑测试、文档 |
 
 详细状态见 [项目文档](docs/Android_APM_项目文档.md)，换机接手见 [交接快照](docs/PROJECT_HANDOFF.md)，模块设计见 [架构文档](docs/architecture/README.md)，版本与公开面规则见 [API 兼容策略](docs/API_COMPATIBILITY.md)。
@@ -128,7 +128,7 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
 | [`apm-trace`](docs/architecture/18_apm-trace.md) | 手动 Span/Trace API，Span 结束后进入统一事件管线 |
 | [`apm-otel-exporter`](docs/architecture/19_apm-otel-exporter.md) | 把事件映射为 OTel-compatible Map；不依赖或发送到 OTel SDK |
 | [`apm-plugin`](docs/architecture/09_apm-slow-method.md) | AGP instrumentation + ASM，仅插桩宿主 project class |
-| `build-logic` | 统一 Android library 的 compileSdk/minSdk/Java 配置 |
+| `build-logic` | 统一 Android library 的 compileSdk/minSdk/Java 配置，以及 `com.apm.release-publish` 发布策略（POM/仓库/签名） |
 | `apm-sample-app` | 15 个监控模块、`apm-trace`/`apm-otel-exporter` 和宿主显式接线的演示。默认输出 `logcat://sample`，可显式启用 Strict V3。 |
 | [`apm-benchmark`](docs/architecture/22_apm-benchmark.md) | 非发布双层门禁：AndroidX codec/SQLite/Dispatcher 固定预算，以及启动/主线程/CPU/PSS/功耗/磁盘/热/24h/72h 的设备 campaign |
 
@@ -350,7 +350,7 @@ val client = OkHttpClient.Builder()
     .build()
 ```
 
-`networkModule.traceHttpUrlConnection(connection) { traced, statusCode -> ... }` 会读取一次 `responseCode` 作为请求执行点，block 耗时计入总耗时；它不替宿主读取正文或断开连接，也不会虚构 DNS/TCP/TLS 分阶段数据。需要精确 request/response 字节数时使用 `onRequestComplete`。细节见 [network 架构文档](docs/architecture/07_apm-network.md)。
+`networkModule.traceHttpUrlConnection(connection) { connection, responseCode -> ... }` 会读取一次 `responseCode` 作为请求执行点，block 耗时计入总耗时；可选第二参数 `requestSize` 记录请求体字节数。它不替宿主读取正文或断开连接，也不会虚构 DNS/TCP/TLS 分阶段数据。需要精确 request/response 字节数时使用 `onRequestComplete`。细节见 [network 架构文档](docs/architecture/07_apm-network.md)。
 
 **SQLite**：
 
@@ -383,7 +383,7 @@ threads.registerThreadPool("image-loader", imageExecutor)
 
 `WebviewModule.uninstall` 会恢复原 delegate。Render 在 Activity 可见期使用 API 24+ `FrameMetrics`；公共 Android API 不提供稳定 GPU overdraw 计数器，因此不宣称自动采集 overdraw。
 
-IO 的 Java 层同样使用显式 `wrapInputStream` / `wrapOutputStream`，不劫持全局任意 Java 流。`throughputWindow` 每累计指定操作数输出一次 `io_throughput`；Java wrapper 用 ThreadLocal 标记抑制同线程同步 Native 回调，既不双计常规文件流，也不漏掉内存/自定义流。若自定义流把底层 syscall 转交另一线程，ThreadLocal 无法跨线程关联，此时应只启用 wrapper 或 Native 路径之一。GC 分配率与回收率来自后台线程上的相邻 ART 累计字节计数窗口；任一计数缺失或重置的窗口会跳过对应派生维度，并保留可计算的 GC/Heap 检测。
+IO 的 Java 层同样使用显式 `wrapInputStream` / `wrapOutputStream`，不劫持全局任意 Java 流。Native PLT Hook 路径按 `throughputWindow` 每累计指定操作数输出一次 `io_throughput`（Java wrapper 不产生该事件）；Java wrapper 用 ThreadLocal 标记抑制同线程同步 Native 回调，既不双计常规文件流，也不漏掉内存/自定义流。若自定义流把底层 syscall 转交另一线程，ThreadLocal 无法跨线程关联，此时应只启用 wrapper 或 Native 路径之一。GC 分配率与回收率来自后台线程上的相邻 ART 累计字节计数窗口；任一计数缺失或重置的窗口会跳过对应派生维度，并保留可计算的 GC/Heap 检测。
 
 ### 8. 慢方法 ASM 插桩
 
@@ -487,7 +487,7 @@ ApmDiagnostics.clearAllProcesses()
 
 ### 示例应用的 Strict V3
 
-给 Gradle 提供 `apm.endpoint`（测试 Collector 的 HTTPS 接入地址）和 `apm.ingestKey`（短期测试凭据），再构建 `apm-sample-app`。Debug 与 Release 均支持这两个属性。省略 `apm.endpoint` 时使用内置的测试地址。未提供接入凭据时使用 `logcat://sample`，设备长稳实验的离线模式使用专用的失败 uploader。
+给 Gradle 提供 `apm.endpoint`（测试 Collector 的 HTTPS 接入地址）和 `apm.ingestKey`（短期测试凭据），再构建 `apm-sample-app`。Debug 与 Release 均支持这两个属性。省略 `apm.endpoint` 时使用占位地址 `https://collector.example.com/v1/events`（不可达，只用于让 Strict 校验通过，实际发送必须覆盖）。未提供接入凭据时使用 `logcat://sample`，设备长稳实验的离线模式使用专用的失败 uploader。
 
 `apm.ingestKey` 会写入该次构建的 `BuildConfig`，因此持有 APK 的人可以读取该值。仅使用低权限、短期的测试凭据。生产应用应通过 `HttpHeaderProvider` 获取短期 Token。
 

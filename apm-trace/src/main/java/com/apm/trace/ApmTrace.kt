@@ -65,6 +65,7 @@ object ApmTrace {
             return block(span)
         } catch (e: Exception) {
             // 异常时标记 Span 为错误状态
+            // public inline 函数不能引用私有常量，而为此新增公开常量会改变 ABI，故保留字面量
             span.setError(e.message ?: "Unknown error")
             throw e
         } finally {

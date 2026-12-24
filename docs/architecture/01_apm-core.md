@@ -1,6 +1,6 @@
 # apm-core 模块架构
 
-> 同步日期：2026-12-19
+> 同步日期：2026-12-24
 
 ## 2026-09-12 撤回写入屏障
 
@@ -37,6 +37,8 @@ Apm.init(application, config[, occurrenceContext])
   -> resolve processName
   -> create independent diagnostics recorder/logger
   -> MAIN_PROCESS_ONLY child process: skip
+  -> optional SdkSelfMonitor（先于存储创建，首次写入即可观测容量拒绝/淘汰）
+  -> BizContextSnapshotSource
   -> create EventStore
        SQLITE -> SQLiteEventStore(EventDbHelper)
        FILE   -> FileEventStore + durability warning
@@ -44,7 +46,6 @@ Apm.init(application, config[, occurrenceContext])
   -> optional RateLimiter
   -> optional EventAggregator
   -> default PiiSanitizer unless explicitly disabled
-  -> optional SdkSelfMonitor
   -> ApmDispatcher
   -> optional ProcessEventCoordinator
   -> ApmContext / State
@@ -170,14 +171,14 @@ claimPending(ownerId, batchSize, now, leaseDuration)
 
 每个 Worker 使用 `ProcessSessionId + process-local sequence` 作为 owner。SQLite 在写事务中选择并持久化 claim，另一个 store/进程看不到活动租约；只有 owner 可 ACK 或失败释放，shutdown 仅在 worker 确认终止后释放其全部 claim；超时保留租约直到 expiry，expiry 后其他 Worker 可重领。默认 `uploadLeaseDurationMs=120000`。
 
-claim/count/ACK/fail/prune/upload 的 recoverable `Exception` 在 worker 内降级；fatal VM error 不被 `runCatching` 吞掉。自定义同步 uploader 若忽略 interrupt，SDK 只能在 3 秒后结束等待并依赖 lease expiry 让其他 Worker 恢复，无法安全终止任意宿主代码。
+claim/count/ACK/fail/prune/upload 的 recoverable `Exception` 在 worker 内降级；fatal VM error 不被 `runCatching` 吞掉。自定义同步 uploader 若忽略 interrupt，SDK 只能在 3 秒后结束等待并依赖 lease expiry 让其他 Worker 恢复，无法安全终止任意宿主代码。只有 `shutdownNow()` 会故意中断本 worker：空闲轮询与退避等待收到中断时，若 `running` 仍为 true 则清除中断标记并继续（与 `RetryingApmUploader` 的 drain 循环一致），避免一次意外中断永久停止本进程唯一的持久 drain 线程并让 claim 滞留到 lease expiry。
 
 ## 7. UploaderFactory
 
 选择顺序：
 
 1. `config.uploader`
-2. `http://` / `https://` endpoint -> `HttpApmUploader`
+2. `http://` / `https://` endpoint -> `HttpApmUploader`（scheme 不区分大小写，与 strict 校验口径一致）
 3. 显式 `logcat://` endpoint -> `LogcatApmUploader`
 4. 其他/空 endpoint -> payload-safe discard uploader
 
@@ -195,7 +196,7 @@ claim/count/ACK/fail/prune/upload 的 recoverable `Exception` 在 worker 内降�
 - child process：write executor，不直接调用 uploader；普通 producer 通过 lock-free queue + 原子 4 MiB 估算字节预算准入，不等待 writer IO
 - 普通事件：唯一 500 ms fixed-delay task 取出 pending，单轮最多 16,384 条并按 100 行/文件字节拆分；不为每个事件提交 executor task
 - critical：同步单文件，并返回准确预算/发布失败原因
-- payload：`ApmEventCodec` 后 Base64，每行一个事件
+- payload：`ApmEventCodec` 后 Base64，每行一个事件；设备上固定使用 `android.util.Base64`，损坏行抛出的 `IllegalArgumentException` 按坏行隔离，不会落入 API 26 的 `java.util.Base64`（该回退只在 android.jar 桩环境的纯 JVM 单元测试中选用）
 - raw event：默认最大 256 KiB
 - publish：单 ready 文件默认最大 1 MiB；unique `.tmp` -> 在跨进程锁内检查 16 MiB ready-directory 预算 -> `.ipc`
 - scan：5 秒
@@ -233,7 +234,7 @@ ERROR/FATAL 绕过动态采样和限流。provider 读取异常通过 internal e
 - ALERT：stack fingerprint 去重
 - bucket/sample/cache 都有硬上限
 
-PII sanitization 默认开启。内置文本规则覆盖手机号、邮箱、身份证、URL token/password；字段名保护直接遮蔽 authorization、auth/authentication/auth-header、password、access/refresh token、API key、cookie、phone/email 等高置信字段，因此数值型直接标识符也不会绕过。字段名先移除分隔符并统一大小写，`author` 等非敏感近似名不误伤；邮箱采用线性扫描，其余内置 Regex 预编译一次。归一化后的敏感判定按原始键名记入有界（256）并发缓存，超过 128 字符的 host-controlled 键仍判定但不保留；每条内置规则带各自的最短可命中长度快拒（手机号 11、邮箱 6、身份证 18、URL token 6、URL 密码 5），短于下限的值直接返回原引用。map 采用 copy-on-write：公开 `sanitize` 对零命中 map 也返回独立快照，防止调用方后续修改重写脱敏结果；dispatcher 只对入队时已冻结所有权的 map 使用零分配共享快路径，有命中时物化保持迭代顺序的新 map，首个变化项复用探测结果以保证每条自定义规则每项仅执行一次。固定种子语料覆盖分隔符/大小写变体、混合手机号/邮箱/token 以及原事件不可变。普通数值指标保持原类型，生产环境仍需结合自身字段和法规扩展规则。compatibility 可显式关闭但必须完成隐私评审；strict 禁止关闭。
+PII sanitization 默认开启。内置文本规则覆盖手机号、邮箱、身份证、URL token/password；URL token 规则覆盖 token/session/api_key/secret/access_token/auth/credential，以及 secret_key、private_key、access_key、appkey、sign_key、encryption_key、client_key 这类复合密钥参数名（裸 `key=` 及 `monkey=`/`hotkey=` 之类后缀不脱敏）；字段名保护直接遮蔽 authorization、auth/authentication/auth-header、password、access/refresh token、API key、cookie、phone/email 等高置信字段，以及上述复合密钥字段名，因此数值型直接标识符也不会绕过。字段名先移除分隔符并统一大小写，`author` 等非敏感近似名不误伤；邮箱采用线性扫描，其余内置 Regex 预编译一次。归一化后的敏感判定按原始键名记入有界（256）并发缓存，超过 128 字符的 host-controlled 键仍判定但不保留；每条内置规则带各自的最短可命中长度快拒（手机号 11、邮箱 6、身份证 18、URL token 6、URL 密码 5），短于下限的值直接返回原引用。map 采用 copy-on-write：公开 `sanitize` 对零命中 map 也返回独立快照，防止调用方后续修改重写脱敏结果；dispatcher 只对入队时已冻结所有权的 map 使用零分配共享快路径，有命中时物化保持迭代顺序的新 map，首个变化项复用探测结果以保证每条自定义规则每项仅执行一次。固定种子语料覆盖分隔符/大小写变体、混合手机号/邮箱/token 以及原事件不可变。普通数值指标保持原类型，生产环境仍需结合自身字段和法规扩展规则。compatibility 可显式关闭但必须完成隐私评审；strict 禁止关闭。
 
 字段快照在 async boundary 只保留 null、String、Boolean、Byte/Short/Int/Long、Float/Double、Char 和精确 BigInteger/BigDecimal 类；可变文本最多复制 64 Ki 字符后脱敏，其他对象以 `[unsupported]` 替换，不执行 arbitrary `toString`。公开 sanitizer 对直接传入的可变字段执行同样规范化；String 不截断，仍遵循既有事件/队列预算。
 
@@ -292,7 +293,7 @@ Consent revocation 使用独立顺序：先在 `initLock` 下设置 sticky gate 
 
 2026-10-13 补齐清理所有权：stop、撤回及 dormant 清理期间保持 `cleanupInProgress`，新 init 明确抛出 `IllegalStateException`，调用方须在清理结束后重试；即使先 grant，也不能复用尚在清理的模块/存储。并发撤回立即永久关闭 retiring dispatcher 的交接门禁，返回 `storageCleared=false`/`ipcFilesCleared=false` 的未证明结果，不启动另一清理 helper。配置回调、自监控和 SDK 内跨模块报告绑定捕获 runtime，迟到结果不能转入新 state。
 
-`ApmContext.emitInSession` 两个 synthetic overload 提供独立制品间的交接桥：在宿主业务上下文回调之外捕获 runtime，在 callback 和 payload 冻结后重查原 runtime 及可选模块门禁；critical 保留同步 durable/IPC 语义。默认/业务上下文与发生身份保留。诊断日志中的 Authorization/Cookie/Set-Cookie 脱敏消耗完整物理行，覆盖多段凭据且保持下一行。
+`ApmContext.emitInSession` 两个 synthetic overload 提供独立制品间的交接桥：在宿主业务上下文回调之外捕获 runtime，在 callback 和 payload 冻结后重查原 runtime 及可选模块门禁；critical 保留同步 durable/IPC 语义。默认/业务上下文与发生身份保留。诊断日志中的 Authorization/Cookie/Set-Cookie 脱敏消耗完整物理行，覆盖多段凭据且保持下一行；JSON 引号形式（如 `"Authorization":"Basic …"`、`"Cookie":"sid=…"`）同样整值脱敏。
 
 ## 14. 测试重点
 

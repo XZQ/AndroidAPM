@@ -6,7 +6,6 @@ import com.apm.model.ApmEventKind
 import com.apm.model.ApmOccurrenceContext
 import com.apm.model.ApmPriority
 import com.apm.model.ApmSeverity
-import com.apm.model.SerializationFormat
 import com.apm.storage.EventDbHelper
 import com.apm.storage.EventStore
 import com.apm.storage.FileEventStore
@@ -971,14 +970,14 @@ object Apm {
                 true
             )
             val moduleEnabled = config.dynamicConfigProvider.getBoolean(
-                "apm.module.${module.name}.enabled",
+                "$DYNAMIC_KEY_MODULE_ENABLED_PREFIX${module.name}$DYNAMIC_KEY_MODULE_ENABLED_SUFFIX",
                 true
             )
             // 优先使用显式 user_id，匿名场景回退稳定 installationId 供百分比灰度稳定分桶
             val userId = config.defaultContext[CONTEXT_USER_ID]?.takeIf { it.isNotEmpty() }
                 ?: config.resourceContext.installationId.takeIf { it.isNotEmpty() }
             val grayEnabled = config.grayController?.isEnabled(
-                feature = "module.${module.name}",
+                feature = "$GRAY_FEATURE_MODULE_PREFIX${module.name}",
                 userId = userId,
                 defaultValue = true
             ) ?: true
@@ -1272,6 +1271,15 @@ object Apm {
 
     /** Signed remote configuration key used as the emergency APM module kill switch. */
     private const val DYNAMIC_KEY_APM_ENABLED = "apm.enabled"
+
+    /** Prefix of the signed dynamic-config kill-switch key for one module. */
+    private const val DYNAMIC_KEY_MODULE_ENABLED_PREFIX = "apm.module."
+
+    /** Suffix of the signed dynamic-config kill-switch key for one module. */
+    private const val DYNAMIC_KEY_MODULE_ENABLED_SUFFIX = ".enabled"
+
+    /** Gray-release feature key prefix for one module. */
+    private const val GRAY_FEATURE_MODULE_PREFIX = "module."
 
     /** Init rollback tag for the self-monitor executor. */
     private const val ERROR_TAG_INIT_MONITOR = "init_cleanup_monitor"

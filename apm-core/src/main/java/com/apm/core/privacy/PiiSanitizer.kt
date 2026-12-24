@@ -24,13 +24,22 @@ private const val UNSUPPORTED_FIELD_VALUE = "[unsupported]"
 internal fun freezeEventField(value: Any?): Any? = when (value) {
     null, is Boolean, is Byte, is Short, is Int, is Long, is Float, is Double, is Char -> value
     is String -> value
-    is StringBuilder -> value.substring(0, minOf(value.length, MAX_FIELD_TEXT_CHARS))
-    is StringBuffer -> synchronized(value) {
-        value.substring(0, minOf(value.length, MAX_FIELD_TEXT_CHARS))
-    }
+    is StringBuilder, is StringBuffer -> snapshotMutableText(value)
     is BigInteger -> if (value.javaClass == BigInteger::class.java) value else UNSUPPORTED_FIELD_VALUE
     is BigDecimal -> if (value.javaClass == BigDecimal::class.java) value else UNSUPPORTED_FIELD_VALUE
     else -> UNSUPPORTED_FIELD_VALUE
+}
+
+/**
+ * Copies mutable host text once, within [MAX_FIELD_TEXT_CHARS].
+ * A host mutating the builder concurrently can make even `toString()` throw; the field then
+ * degrades to the explicit unsupported placeholder instead of failing the host's emit call.
+ */
+private fun snapshotMutableText(value: CharSequence): String = try {
+    val text = value.toString()
+    if (text.length <= MAX_FIELD_TEXT_CHARS) text else text.substring(0, MAX_FIELD_TEXT_CHARS)
+} catch (_: Exception) {
+    UNSUPPORTED_FIELD_VALUE
 }
 
 /**
@@ -74,7 +83,15 @@ private val SENSITIVE_FIELD_SUFFIXES = setOf(
     "token",
     "secret",
     "cookie",
-    "pwd"
+    "pwd",
+    // Compound key names stay sensitive; bare `key`/`monkey`/`hotkey` deliberately do not.
+    "secretkey",
+    "privatekey",
+    "accesskey",
+    "signkey",
+    "encryptionkey",
+    "clientkey",
+    "appkey"
 )
 
 /**

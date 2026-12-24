@@ -2,7 +2,7 @@ package com.apm.io
 
 /**
  * IO 监控模块配置。
- * 控制主线程 IO 检测阈值、自动 Hook、多维度检测等。
+ * 控制主线程 IO 检测阈值、可选 Native Hook、多维度检测等。
  */
 data class IoConfig(
     /** 是否开启 IO 监控。 */

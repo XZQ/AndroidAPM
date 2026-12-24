@@ -22,9 +22,11 @@
 python tools/verify_release_candidate.py
 ```
 
-开发中的未提交修改可临时增加 `--allow-dirty`，但这种结果会在 manifest 中记录 `sourceDirty=true`，不能作为发布来源证明。门禁会：
+开发中的未提交修改可临时增加 `--allow-dirty`，但这种结果会在 manifest 中记录 `sourceDirty=true`，不能作为发布来源证明。
 
 发布元数据、候选/外部仓库与可选 PGP 签名由 `build-logic` 的 `com.apm.release-publish` convention plugin 统一提供（根 `subprojects` 与 `apm-plugin` included build 共用），`apmRequireSigning`/`apmExternalRepositoryUrl`/`SIGNING_KEY` 的 fail-closed 校验只在插件里实现一次。
+
+门禁会：
 
 1. 清理且只清理 `build/release-candidate/repository`；
 2. 将 23 个根制品及 Gradle 插件/marker 发布到独立文件仓库；

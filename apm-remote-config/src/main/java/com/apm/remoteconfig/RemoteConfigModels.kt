@@ -195,7 +195,7 @@ internal data class CachedRemoteConfig(
     val highestRevision: Long,
     /** Whether the server most recently considered the cached document active. */
     val active: Boolean,
-    /** Trusted server or receipt wall time at the last successful response. */
+    /** Trusted server time at the last successful response; 0 when the server never sent a Date header. */
     val serverTimeAtReceiptMs: Long,
     /** Elapsed realtime at the same receipt, valid only until device reboot. */
     val elapsedRealtimeAtReceiptMs: Long
@@ -209,6 +209,6 @@ internal data class RemoteConfigHttpResponse(
     val etag: String?,
     /** UTF-8 response body for 200, otherwise null. */
     val body: String?,
-    /** Server Date header or local receipt time fallback. */
+    /** Server Date header, or 0 when absent; no local wall-clock fallback is synthesized. */
     val serverTimeMs: Long
 )

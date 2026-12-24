@@ -247,7 +247,6 @@ object ApmBatchEnvelopeSerializer {
             // Repeated embedded messages preserve dispatcher/upload ordering.
             writer.writeMessage(FIELD_EVENTS, encoded)
         }
-        writer.flush()
         return EncodedApmBatch(batchId, events.size, buffer.toByteArray())
     }
 
@@ -270,7 +269,6 @@ object ApmBatchEnvelopeSerializer {
         writer.writeString(RESOURCE_SERVICE_VERSION, resource.serviceVersion)
         writer.writeString(RESOURCE_DEPLOYMENT_ENVIRONMENT, resource.deploymentEnvironment)
         writer.writeString(RESOURCE_INSTALLATION_ID, resource.installationId)
-        writer.flush()
         return buffer.toByteArray()
     }
 

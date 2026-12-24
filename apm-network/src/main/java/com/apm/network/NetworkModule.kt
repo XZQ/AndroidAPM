@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * 网络请求监控模块。
  * 提供回调接口 [onRequestComplete]，由外部 HTTP 客户端（OkHttp Interceptor 等）调用。
- * 记录每条请求的 URL、方法、状态码、耗时，并定期发送聚合统计。
+ * 记录每条请求的 URL、方法、状态码、耗时，并每累计 [NetworkConfig.aggregateWindowSize] 条请求发送一次累计统计。
  *
  * 使用方式：
  * ```kotlin
@@ -79,7 +79,7 @@ class NetworkModule internal constructor(
     override fun onStart() {
         started = config.enableNetworkMonitor
         apmContext?.setHostIntegrationModuleActive(HostIntegrationPoint.NETWORK, started)
-        apmContext?.logger?.d("Network module started")
+        apmContext?.logger?.d("Network module started, enabled=$started")
     }
 
     override fun onStop() {
@@ -158,6 +158,8 @@ class NetworkModule internal constructor(
      * 一次网络请求完成时调用。
      * 由外部 HTTP 客户端在请求完成后回调。
      *
+     * 负的耗时或长度（例如时钟回拨、未知长度 -1）按 0 计，避免污染累计值。
+     *
      * @param url 请求 URL
      * @param method HTTP 方法（GET/POST 等）
      * @param statusCode 响应状态码，-1 表示网络错误
@@ -180,12 +182,17 @@ class NetworkModule internal constructor(
         }
         recordIntegrationObservation()
 
+        // 手动回调属于宿主边界：负值不得污染累计统计
+        val effectiveDurationMs = durationMs.coerceAtLeast(0L)
+        val effectiveRequestSize = requestSize.coerceAtLeast(0L)
+        val effectiveResponseSize = responseSize.coerceAtLeast(0L)
+
         // 更新聚合统计
         val requestNumber = totalRequests.incrementAndGet()
-        totalDurationMs.addAndGet(durationMs)
+        totalDurationMs.addAndGet(effectiveDurationMs)
 
         // CAS 更新最大耗时
-        maxDurationMs.accumulateAndGet(durationMs, ::maxOf)
+        maxDurationMs.accumulateAndGet(effectiveDurationMs, ::maxOf)
 
         // 判断请求是否成功
         val isSuccess = statusCode in STATUS_CODE_SUCCESS_START..STATUS_CODE_SUCCESS_END && error == null
@@ -204,16 +211,16 @@ class NetworkModule internal constructor(
             FIELD_URL to truncatedUrl,
             FIELD_METHOD to method,
             FIELD_STATUS_CODE to statusCode,
-            FIELD_DURATION_MS to durationMs,
-            FIELD_REQUEST_SIZE to requestSize,
-            FIELD_RESPONSE_SIZE to responseSize
+            FIELD_DURATION_MS to effectiveDurationMs,
+            FIELD_REQUEST_SIZE to effectiveRequestSize,
+            FIELD_RESPONSE_SIZE to effectiveResponseSize
         )
         // 附加错误信息
         if (error != null) {
             fields[FIELD_ERROR] = error.take(config.maxPayloadSize)
         }
         // 标记慢请求
-        if (durationMs >= config.slowThresholdMs) {
+        if (effectiveDurationMs >= config.slowThresholdMs) {
             fields[FIELD_IS_SLOW] = true
         }
 

@@ -68,8 +68,9 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
         ) {
             return false
         }
-        // EXPLAIN 必须在宿主调用线程同步执行：数据库句柄只在这次调用内有效，不能延后到后台。
-        // 因此用有界去重避免同一条慢 SELECT 每次执行都重复付出查询计划开销。
+        // EXPLAIN 在宿主调用线程同步执行：包装器的首次结果消费测量点就在这次调用里，延后到后台
+        // 会把宿主数据库句柄交给 SDK 线程并打乱上报顺序。句柄本身是长期存在的 SQLiteDatabase，
+        // 因此重复开销靠有界去重来限制，而不是靠延后。
         val key = StatementKey(databaseName, sql)
         synchronized(analyzedStatements) {
             if (analyzedStatements.containsKey(key)) {

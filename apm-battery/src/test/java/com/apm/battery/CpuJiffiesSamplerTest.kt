@@ -2,7 +2,6 @@ package com.apm.battery
 
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -99,6 +98,14 @@ class CpuJiffiesSamplerTest {
             "10 0 2 0 42 58 0 0 20 0 8 0 12345 1048576 256"
 
         assertEquals(100L, CpuJiffiesSampler.parseProcStatJiffies(statLine))
+    }
+
+    /** 格式不合法的 stat 行必须返回 null，让采样器跳过该窗口而不是以 0 作为下次的基准。 */
+    @Test
+    fun `malformed stat line yields null instead of zero baseline`() {
+        assertNull(CpuJiffiesSampler.parseProcStatJiffies("4321 R 1 4321"))
+        assertNull(CpuJiffiesSampler.parseProcStatJiffies("4321 (comm) S 1 4321"))
+        assertNull(CpuJiffiesSampler.parseProcStatJiffies("4321 (comm) S 1 4321 4321 0 -1 4194560 10 0 2 0 x 0"))
     }
 
     /** 首个高 CPU 采样窗口计入自身已经历的采样时长，不把告警延迟到两倍窗口。 */

@@ -97,6 +97,31 @@ class StackFingerprinterTest {
         assertTrue(fingerprinter.checkAt(event, nowElapsedMs = 1_201L) is StackFingerprinter.DedupResult.New)
     }
 
+    /** 容量淘汰必须按最近访问顺序，命中过的指纹不得先于更久未访问的条目被逐出。 */
+    @Test
+    fun `capacity eviction follows least recently used order`() {
+        val fingerprinter = StackFingerprinter(dedupWindowMs = Long.MAX_VALUE, maxEntries = 2)
+        val first = createEvent("at com.app.Main.first(Main.java:10)")
+        val second = createEvent("at com.app.Main.second(Main.java:20)")
+        val third = createEvent("at com.app.Main.third(Main.java:30)")
+
+        assertTrue(fingerprinter.checkAt(first, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.New)
+        assertTrue(fingerprinter.checkAt(second, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.New)
+        // 刷新 first，使其成为最近访问；随后插入 third 只能逐出 second。
+        assertTrue(fingerprinter.checkAt(first, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.Duplicate)
+        assertTrue(fingerprinter.checkAt(third, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.New)
+
+        // 先断言存活的键：探测被逐出的键会再次插入并触发一轮新的淘汰。
+        assertTrue(
+            "Recently refreshed fingerprint must survive capacity eviction",
+            fingerprinter.checkAt(first, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.Duplicate
+        )
+        assertTrue(
+            "Evicted least recently used fingerprint must be treated as new",
+            fingerprinter.checkAt(second, nowElapsedMs = 1_000L) is StackFingerprinter.DedupResult.New
+        )
+    }
+
     private fun createEvent(stackTrace: String): ApmEvent {
         return ApmEvent(
             module = "crash",

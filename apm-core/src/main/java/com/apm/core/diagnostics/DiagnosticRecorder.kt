@@ -175,20 +175,29 @@ internal class DiagnosticRecorder(
         )
     }
 
-    /** Waits for accepted records to settle, bounded by [timeoutMs]. */
+    /**
+     * Waits for accepted records to settle, bounded by [timeoutMs].
+     * Never throws: an interrupted caller gets `false` with the interrupt flag restored, so a
+     * stopping thread cannot abort [shutdown] or an explicit export halfway.
+     */
     fun flush(timeoutMs: Long): Boolean {
         val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0L))
         val deadline = ApmClock.monotonicTimeNanos() + timeoutNanos
-        pendingLock.withLock {
-            while (pendingWrites.get() > 0L) {
-                val remainingNanos = deadline - ApmClock.monotonicTimeNanos()
-                if (remainingNanos <= 0L) {
-                    return false
+        return try {
+            pendingLock.withLock {
+                while (pendingWrites.get() > 0L) {
+                    val remainingNanos = deadline - ApmClock.monotonicTimeNanos()
+                    if (remainingNanos <= 0L) {
+                        return false
+                    }
+                    pendingSettled.awaitNanos(remainingNanos.coerceAtLeast(1L))
                 }
-                pendingSettled.awaitNanos(remainingNanos.coerceAtLeast(1L))
             }
+            true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
-        return true
     }
 
     /** Flushes accepted records and exports a controlled ZIP package. */

@@ -1,6 +1,6 @@
 # apm-anr 模块
 
-> 同步日期：2026-12-04｜模块名：`anr`
+> 同步日期：2026-12-24｜模块名：`anr`
 
 ## 目的
 
@@ -24,7 +24,7 @@ Native 生命周期契约（进程级资源）：
 - **卸载顺序**：先 join 接收线程，再恢复原始 `sigaction`。顺序不可颠倒——接收线程是唯一解除 SIGQUIT 阻塞的线程，若先恢复原处置（ART 下通常 SIG_DFL），线程退出前到达的 SIGQUIT 会按默认动作杀死宿主进程。
 - **会话隔离**：注册与注销都清零未消费时间戳，上一会话遗留信号不会在新会话误报 ANR。
 - **链回宿主处置**：Java 层注册/注销的 recoverable 异常记为 `anr_sigquit_register` / `anr_sigquit_unregister` internal error；Native handler 保存宿主原有处置，转发给 ART 后仍按原语义链回（`SA_SIGINFO` 形式或旧式 `sa_handler`，`SIG_DFL`/`SIG_IGN` 除外），不吞掉宿主或第三方 SDK 的 SIGQUIT 处理。
-- **确认主线程无响应**：收到 SIGQUIT 后先向主线程投递确认 tick，最多等待 1,000 ms、每 20 ms 检查一次；主线程仍能处理消息时按“非 ANR”处理，不产生事件。这避免系统为非 ANR 原因（如 dump 请求）发送 SIGQUIT 时误报。
+- **确认主线程无响应**：收到 SIGQUIT 后先向主线程投递确认 tick，最多等待 1,000 ms、每 20 ms 检查一次；主线程仍能处理消息时按“非 ANR”处理，不产生事件，并同步撤销调度器为本次分析设置的占位标记——否则在下一个 Watchdog tick 被消费前（最长一个 `checkIntervalMs`）若主线程真的阻塞，Watchdog 会把它误判为“已上报”而永不告警，后续 SIGQUIT 也会被当作重复信号丢弃。这避免系统为非 ANR 原因（如 dump 请求）发送 SIGQUIT 时误报。
 - **停止不持模块锁卸载**：`onStop` 的状态变更在短同步区内完成，`unregisterSigquitHandler()` 在锁外调用，避免与持锁等待分析结果的路径互相等待。
 
 ## 分析

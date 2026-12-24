@@ -32,7 +32,14 @@ class ApmNetworkInterceptor(
         val completed = AtomicBoolean()
         var statusCode = STATUS_CODE_NETWORK_ERROR
         var responseBytes = 0L
-        val requestBytes = try { request.body?.contentLength() ?: 0L } catch (_: Exception) { 0L }
+        // Chunked or streaming bodies report -1; an unknown length is recorded as 0, never negative.
+        val requestBytes = try {
+            (request.body?.contentLength() ?: 0L).coerceAtLeast(0L)
+        } catch (failure: Exception) {
+            // A host body that cannot report its length must not fail the request.
+            Apm.recordInternalError(ERROR_REQUEST_SIZE, failure)
+            0L
+        }
 
         /** Reports once even when read failure is followed by close. */
         fun finish(error: IOException? = null) {
@@ -59,7 +66,9 @@ class ApmNetworkInterceptor(
         }
         statusCode = response.code
         val body = response.body
-        if (body == null || body.contentLength() == 0L) {
+        // Declared length is read once: custom bodies may recompute it on every call.
+        val declaredLength = body?.contentLength() ?: 0L
+        if (body == null || declaredLength == 0L) {
             finish()
             return response
         }
@@ -71,7 +80,7 @@ class ApmNetworkInterceptor(
                     return try {
                         val read = super.read(sink, byteCount)
                         if (read > 0L) responseBytes += read
-                        if (read == -1L || (body.contentLength() >= 0L && responseBytes >= body.contentLength())) finish()
+                        if (read == -1L || (declaredLength >= 0L && responseBytes >= declaredLength)) finish()
                         read
                     } catch (error: IOException) {
                         finish(error)
@@ -94,7 +103,7 @@ class ApmNetworkInterceptor(
             /** Keeps host media type semantics. */
             override fun contentType() = body.contentType()
             /** Keeps declared content length semantics. */
-            override fun contentLength() = body.contentLength()
+            override fun contentLength() = declaredLength
             /** Returns the same buffered wrapper for every caller. */
             override fun source(): BufferedSource = observedSource
         }
@@ -106,5 +115,7 @@ class ApmNetworkInterceptor(
         private const val STATUS_CODE_NETWORK_ERROR = -1
         /** Payload-free telemetry failure tag. */
         private const val ERROR_REPORT = "network_interceptor_report"
+        /** Payload-free tag for a request body whose length cannot be determined. */
+        private const val ERROR_REQUEST_SIZE = "network_request_size"
     }
 }

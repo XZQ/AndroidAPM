@@ -55,7 +55,7 @@ object OtelSpanExporter {
         // 业务指标字段
         for ((key, value) in event.fields) {
             if (value != null) {
-                attributes["apm.field.$key"] = value
+                attributes["apm.field.$key"] = attributeValue(value)
             }
         }
 
@@ -103,6 +103,16 @@ object OtelSpanExporter {
      */
     private fun generateSpanId(event: ApmEvent): String =
         hexDigest(SPAN_ID_DOMAIN + event.eventId, SPAN_ID_BYTES)
+
+    /**
+     * OTel attribute 值只接受有限数值；宿主 NaN/Infinity 保留其字面形式而不是被静默丢弃。
+     */
+    private fun attributeValue(value: Any): Any =
+        if ((value is Double && !value.isFinite()) || (value is Float && !value.isFinite())) {
+            value.toString()
+        } else {
+            value
+        }
 
     /** Returns the lowercase hex prefix of one SHA-256 digest with the requested byte width. */
     private fun hexDigest(input: String, bytes: Int): String {
