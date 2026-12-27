@@ -86,7 +86,7 @@ object ApmDiagnostics {
             return handle.recorder.clear()
         }
         var cleared = handle.recorder.clear()
-        for (directory in processDirectories(handle.rootDirectory)) {
+        for (directory in processDirectories(handle.rootDirectory, handle.config)) {
             if (directory.absoluteFile == handle.processDirectory.absoluteFile) {
                 continue
             }
@@ -176,21 +176,29 @@ object ApmDiagnostics {
                 .segmentFiles()
                 .toMutableList()
             var corruptRecords = 0L
-            val allDirectories = processDirectories(handle.rootDirectory)
+            val allDirectories = processDirectories(handle.rootDirectory, handle.config)
             for (directory in allDirectories) {
                 protectedFiles += DiagnosticFileStore(directory, handle.config).segmentFiles()
             }
-            val selectedDirectories = allDirectories.takeLast(MAX_EXPORT_PROCESS_DIRECTORIES)
+            val currentProcessDir = handle.processDirectory.absoluteFile
+            val selectedDirectories = selectExportDirectories(allDirectories, currentProcessDir)
             for (directory in selectedDirectories) {
-                val store = DiagnosticFileStore(directory, handle.config)
-                val read = store.readAll()
-                accumulator.addAll(read.entries)
-                corruptRecords += read.corruptRecords
+                // Isolate each sibling directory and read the active process through its live store lock.
+                try {
+                    val read = if (directory.absoluteFile == currentProcessDir) {
+                        handle.recorder.readPersisted()
+                    } else {
+                        DiagnosticFileStore(directory, handle.config).readAll()
+                    }
+                    accumulator.addAll(read.entries)
+                    corruptRecords += read.corruptRecords
+                } catch (error: Exception) {
+                    handle.recorder.noteReadFailure(error)
+                }
             }
             // Preserve accepted current-process evidence even when persistence is cooling down or unavailable.
             accumulator.addAll(handle.recorder.memorySnapshot())
             val merged = accumulator.entries()
-                .distinctBy { entry -> Triple(entry.processName, entry.sessionId, entry.sequence) }
                 .sortedWith(compareBy<DiagnosticEntry> { entry -> entry.timestampMs }.thenBy { entry -> entry.sequence })
             DiagnosticArchiveExporter.export(
                 target = targetFile,
@@ -209,11 +217,33 @@ object ApmDiagnostics {
         }
     }
 
-    /** Lists only deterministic process-owned child directories. */
-    private fun processDirectories(rootDirectory: File): List<File> {
+    /** Lists deterministic process-owned child directories ordered by latest segment write time. */
+    private fun processDirectories(rootDirectory: File, config: DiagnosticsConfig): List<File> {
         return rootDirectory.listFiles { file -> file.isDirectory && file.name.startsWith(PROCESS_DIRECTORY_PREFIX) }
             .orEmpty()
-            .sortedWith(compareBy<File> { file -> file.lastModified() }.thenBy(File::getName))
+            .sortedWith(
+                compareBy<File> { dir ->
+                    // Appending to an existing segment updates segment mtime, not parent dir mtime.
+                    val latestSegment = DiagnosticFileStore(dir, config)
+                        .segmentFiles()
+                        .maxOfOrNull(File::lastModified) ?: 0L
+                    maxOf(dir.lastModified(), latestSegment)
+                }.thenBy(File::getName)
+            )
+    }
+
+    /** Selects the newest bounded process directories while guaranteeing the current process is retained. */
+    private fun selectExportDirectories(allDirectories: List<File>, currentProcessDir: File): List<File> {
+        val selected = allDirectories.takeLast(MAX_EXPORT_PROCESS_DIRECTORIES)
+        if (selected.any { it.absoluteFile == currentProcessDir }) {
+            return selected
+        }
+        val currentMatch = allDirectories.firstOrNull { it.absoluteFile == currentProcessDir } ?: return selected
+        return if (selected.size < MAX_EXPORT_PROCESS_DIRECTORIES) {
+            selected + currentMatch
+        } else {
+            selected.drop(1) + currentMatch
+        }
     }
 
     /** Creates the stable pre-initialization export failure. */
@@ -239,15 +269,21 @@ object ApmDiagnostics {
     private class ExportAccumulator {
         /** Retained entries in aggregate traversal order. */
         private val retained = ArrayDeque<SizedExportEntry>()
+        /** Identity keys of retained entries so memory snapshots never evict already-persisted records. */
+        private val seenKeys = HashSet<Triple<String, String, Long>>()
         /** Encoded JSONL bytes retained by [retained]. */
         private var retainedBytes = 0L
         /** Whether any record was omitted by count or byte pressure. */
         var truncated: Boolean = false
             private set
 
-        /** Adds entries while enforcing both aggregate count and byte limits. */
+        /** Adds entries while deduplicating before enforcing aggregate count and byte limits. */
         fun addAll(entries: List<DiagnosticEntry>) {
             for (entry in entries) {
+                val key = Triple(entry.processName, entry.sessionId, entry.sequence)
+                if (key in seenKeys) {
+                    continue
+                }
                 val encodedBytes = (DiagnosticJsonCodec.encode(entry) + NEWLINE)
                     .toByteArray(Charsets.UTF_8)
                     .size
@@ -260,10 +296,13 @@ object ApmDiagnostics {
                     (retained.size >= MAX_EXPORT_RECORDS || retainedBytes + encodedBytes > MAX_EXPORT_JOURNAL_BYTES)
                 ) {
                     // Retain newer traversed evidence when the aggregate budget is exhausted.
-                    retainedBytes -= retained.removeFirst().encodedBytes
+                    val evicted = retained.removeFirst()
+                    seenKeys.remove(evicted.key)
+                    retainedBytes -= evicted.encodedBytes
                     truncated = true
                 }
-                retained.addLast(SizedExportEntry(entry, encodedBytes))
+                retained.addLast(SizedExportEntry(key, entry, encodedBytes))
+                seenKeys.add(key)
                 retainedBytes += encodedBytes
             }
         }
@@ -272,8 +311,10 @@ object ApmDiagnostics {
         fun entries(): List<DiagnosticEntry> = retained.map(SizedExportEntry::entry)
     }
 
-    /** Aggregate export entry paired with its encoded byte footprint. */
+    /** Aggregate export entry paired with its identity key and encoded byte footprint. */
     private data class SizedExportEntry(
+        /** Stable per-process/session/sequence identity key. */
+        val key: Triple<String, String, Long>,
         /** Structured diagnostic entry. */
         val entry: DiagnosticEntry,
         /** Encoded JSONL byte footprint. */

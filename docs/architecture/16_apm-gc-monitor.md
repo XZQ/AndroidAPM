@@ -30,7 +30,7 @@
 
 ## 线程与降级
 
-`ApmExecutors` 单线程 scheduled background executor 串行采样，使用 `SystemClock.elapsedRealtime` 计算窗口；非法的 0/负间隔会钳制到 1 秒，避免 busy loop。`Debug.getRuntimeStat` 在不支持/异常时返回 unavailable sentinel；GC count/time、allocated/freed 任一端不可用或累计计数重置时，该窗口不计算对应派生维度，避免恢复后把进程累计值误报成单窗口尖峰，同时保留可计算的 heap 维度。
+`ApmExecutors` 单线程 scheduled background executor 串行采样，使用 `ApmClock.monotonicTimeMillis()` 计算窗口；非法的 0/负间隔会钳制到 1 秒，避免 busy loop。`Debug.getRuntimeStat` 在不支持/异常时返回 unavailable sentinel；GC count/time、allocated/freed 任一端不可用或累计计数重置时，该窗口不计算对应派生维度，避免恢复后把进程累计值误报成单窗口尖峰，同时保留可计算的 heap 维度。
 
 ## 边界
 

@@ -4,7 +4,6 @@ import com.apm.core.Apm
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.Choreographer
 import android.view.FrameMetrics
 import android.view.Window
@@ -49,8 +48,8 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
     private var jankCount = 0
     /** 窗口内严重卡顿次数（单帧超 frozenThresholdMs）。 */
     private var frozenCount = 0
-    /** 上一帧的时间戳（纳秒）。 */
-    private var lastFrameTimeNanos: Long = 0L
+    /** 上一帧的时间戳（纳秒）；[UNSET_TIMESTAMP_NANOS] 表示尚未记录首帧（支持负值 nanoTime 起点）。 */
+    private var lastFrameTimeNanos: Long = UNSET_TIMESTAMP_NANOS
     /** Sum of actual frame intervals in the current window. */
     private var totalFrameIntervalNanos: Long = 0L
     /** Number of actual frame intervals in the current window. */
@@ -148,7 +147,7 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
         droppedFrames = 0
         jankCount = 0
         frozenCount = 0
-        lastFrameTimeNanos = 0L
+        lastFrameTimeNanos = UNSET_TIMESTAMP_NANOS
         totalFrameIntervalNanos = 0L
         measuredFrameIntervals = 0
         maxDropSeverity = FrameStats.DROP_SEVERITY_NONE
@@ -162,9 +161,24 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
     /**
      * 停止 FPS 监控。
      * 移除 VSync 回调，注销 FrameMetrics，清理 Handler 消息。
+     * 若在后台线程（如 AutoThrottle/远控停用）调用，立即关闭 monitoring 标志并把 UI 线程状态清理切回主线程。
      */
     fun stop() {
         monitoring = false
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() === mainLooper) {
+            stopOnMainThread()
+        } else {
+            mainHandler.post {
+                if (!monitoring) {
+                    stopOnMainThread()
+                }
+            }
+        }
+    }
+
+    /** Cleans up main-thread Choreographer/FrameMetrics registrations. */
+    private fun stopOnMainThread() {
         choreographer.removeFrameCallback(frameCallback)
         choreographerCallbackPosted = false
         mainHandler.removeCallbacksAndMessages(null)
@@ -215,42 +229,48 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
      * Internal so tests can drive the Choreographer fallback semantics without a VSync source.
      */
     internal fun recordRenderedFrame(frameTimeNanos: Long, fromFrameMetrics: Boolean = false) {
-        if (lastFrameTimeNanos > 0L) {
-            // Calculate the actual interval rather than assuming the display refresh period.
-            val intervalNanos = frameTimeNanos - lastFrameTimeNanos
-            val intervalMs = intervalNanos / NANOS_PER_MS
-            if (intervalNanos > 0L) {
-                totalFrameIntervalNanos += intervalNanos
-                measuredFrameIntervals++
-            }
-
-            // Only continuous VSync callbacks imply expected frames between timestamps.
-            // A real-render callback can legitimately follow an arbitrarily long idle period.
-            if (!fromFrameMetrics) {
-                val expectedFrames = intervalNanos / frameDurationNanos
-                val dropped = if (expectedFrames > 1) (expectedFrames - 1).toInt() else 0
-                if (dropped > 0) {
-                    droppedFrames += dropped
+        if (lastFrameTimeNanos != UNSET_TIMESTAMP_NANOS) {
+            // On timestamp regression, reset monitor accumulators along with FrameReportWindow so
+            // stale counters never contaminate the freshly anchored window.
+            if (frameTimeNanos < lastFrameTimeNanos) {
+                resetStatistics()
+            } else {
+                // Calculate the actual interval rather than assuming the display refresh period.
+                val intervalNanos = frameTimeNanos - lastFrameTimeNanos
+                val intervalMs = intervalNanos / NANOS_PER_MS
+                if (intervalNanos > 0L) {
+                    totalFrameIntervalNanos += intervalNanos
+                    measuredFrameIntervals++
                 }
 
-                if (config.enableDropSeverity && dropped > 0) {
-                    val severity = when {
-                        dropped >= config.dropSeveritySevereThreshold -> FrameStats.DROP_SEVERITY_SEVERE
-                        dropped >= config.dropSeverityModerateThreshold -> FrameStats.DROP_SEVERITY_MODERATE
-                        else -> FrameStats.DROP_SEVERITY_MINOR
+                // Only continuous VSync callbacks imply expected frames between timestamps.
+                // A real-render callback can legitimately follow an arbitrarily long idle period.
+                if (!fromFrameMetrics) {
+                    val expectedFrames = intervalNanos / frameDurationNanos
+                    val dropped = if (expectedFrames > 1) (expectedFrames - 1).toInt() else 0
+                    if (dropped > 0) {
+                        droppedFrames += dropped
                     }
-                    if (severity > maxDropSeverity) {
-                        maxDropSeverity = severity
-                    }
-                }
 
-                // Choreographer fallback: only a missed VSync deadline is jank evidence. A steady
-                // 60 Hz interval (16.67 ms) already meets the 16 ms floor once truncated to ms.
-                if (intervalMs >= config.frozenThresholdMs) {
-                    frozenCount++
-                    jankCount++
-                } else if (dropped > 0 && intervalMs >= config.jankThresholdMs) {
-                    jankCount++
+                    if (config.enableDropSeverity && dropped > 0) {
+                        val severity = when {
+                            dropped >= config.dropSeveritySevereThreshold -> FrameStats.DROP_SEVERITY_SEVERE
+                            dropped >= config.dropSeverityModerateThreshold -> FrameStats.DROP_SEVERITY_MODERATE
+                            else -> FrameStats.DROP_SEVERITY_MINOR
+                        }
+                        if (severity > maxDropSeverity) {
+                            maxDropSeverity = severity
+                        }
+                    }
+
+                    // Choreographer fallback: only a missed VSync deadline is jank evidence. A steady
+                    // 60 Hz interval (16.67 ms) already meets the 16 ms floor once truncated to ms.
+                    if (intervalMs >= config.frozenThresholdMs) {
+                        frozenCount++
+                        jankCount++
+                    } else if (dropped > 0 && intervalMs >= config.jankThresholdMs) {
+                        jankCount++
+                    }
                 }
             }
         }
@@ -437,8 +457,11 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
         val deadline = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             readFrameMetric(frameMetrics, FrameMetrics.DEADLINE)
         } else frameDurationNanos
+        // FrameMetrics.VSYNC_TIMESTAMP uses CLOCK_MONOTONIC (System.nanoTime); fallback must stay
+        // on the same monotonic clock rather than CLOCK_BOOTTIME (elapsedRealtimeNanos) to avoid
+        // multi-hour deep-sleep jumps between frames.
         recordFrameMetricsSample(
-            frameTimeNanos = actualVsync.takeIf { it > 0L } ?: SystemClock.elapsedRealtimeNanos(),
+            frameTimeNanos = actualVsync.takeIf { it > 0L } ?: System.nanoTime(),
             workNanos = total,
             deadlineNanos = deadline
         )
@@ -484,5 +507,7 @@ class FpsMonitor(private val config: FpsConfig = FpsConfig()) {
         private const val MAX_FPS_CAP = 240
         /** FPS 下限。 */
         private const val MIN_FPS_CAP = 1
+        /** 尚未记录首帧时间戳的哨兵值（与 FrameReportWindow 保持一致）。 */
+        private const val UNSET_TIMESTAMP_NANOS = Long.MIN_VALUE
     }
 }

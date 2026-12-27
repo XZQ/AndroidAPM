@@ -73,6 +73,7 @@ class FpsModule(private val config: FpsConfig = FpsConfig()) : ApmModule, Applic
      * Activity 恢复时开始 FPS 监控。
      * 记录当前场景名，获取设备刷新率，绑定 FrameMetrics。
      */
+    @Synchronized
     override fun onActivityResumed(activity: Activity) {
         if (!started) {
             return
@@ -91,6 +92,7 @@ class FpsModule(private val config: FpsConfig = FpsConfig()) : ApmModule, Applic
      * Activity 暂停时停止 FPS 监控。
      * 仅在当前暂停的正是最新恢复的 Activity 时停止，防止页面切换交叠期间误停新页面的采集。
      */
+    @Synchronized
     override fun onActivityPaused(activity: Activity) {
         val currentResumed = resumedActivityRef?.get()
         if (currentResumed == null || currentResumed === activity) {

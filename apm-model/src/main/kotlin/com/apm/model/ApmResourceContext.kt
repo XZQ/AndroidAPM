@@ -15,4 +15,11 @@ data class ApmResourceContext(
     val deploymentEnvironment: String = "",
     /** Host-generated anonymous installation identity used for device-level continuity. */
     val installationId: String = ""
-)
+) {
+    /** Avoid exposing the pseudonymous installation value through accidental config/event logs. */
+    override fun toString(): String {
+        return "ApmResourceContext(" +
+            "serviceName=$serviceName, serviceVersion=$serviceVersion, " +
+            "deploymentEnvironment=$deploymentEnvironment, installationId=<redacted>)"
+    }
+}

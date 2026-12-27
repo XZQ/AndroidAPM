@@ -2,6 +2,7 @@ package com.apm.slowmethod
 
 import android.os.Handler
 import android.os.Looper
+import com.apm.core.Apm
 import com.apm.core.ApmExecutors
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,6 +49,14 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
     /** 供模块内部查询当前是否处于活跃采样窗口。 */
     internal val isSampling: Boolean
         get() = sampling
+    /** 钳制后的采样间隔（毫秒），防止 <=0 造成 0ms 紧循环持续挂起主线程。 */
+    private val effectiveSamplingIntervalMs = config.samplingIntervalMs.coerceAtLeast(MIN_SAMPLING_INTERVAL_MS)
+    /** 钳制后的采样窗口（毫秒）。 */
+    private val effectiveSamplingWindowMs = config.samplingWindowMs.coerceAtLeast(MIN_SAMPLING_WINDOW_MS)
+    /** 钳制后的 Top N 上限，防止负值触发 List.take IllegalArgumentException。 */
+    private val effectiveTopMethodCount = config.topMethodCount.coerceAtLeast(0)
+    /** 单次抓栈方法去重集合（仅在同步采样线程复用，避免递归调用重复累加导致 hitCount > sampleCount）。 */
+    private val seenInSample = HashSet<String>()
     /** 采样结果回调。 */
     var onSamplingComplete: ((topMethods: List<MethodSample>, sampleCount: Int) -> Unit)? = null
 
@@ -93,16 +102,25 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
                 if (!sampling) {
                     return
                 }
-                // 抓取主线程堆栈
-                captureMainThreadStack()
-                sampleCount.incrementAndGet()
-                // 继续下一次采样
-                samplingHandler.postDelayed(this, config.samplingIntervalMs)
+                try {
+                    // 抓取主线程堆栈
+                    captureMainThreadStack()
+                    // 继续下一次采样
+                    if (sampling) {
+                        samplingHandler.postDelayed(this, effectiveSamplingIntervalMs)
+                    }
+                } catch (error: Exception) {
+                    Apm.recordInternalError(ERROR_TAG_SAMPLING, error)
+                }
             }
         }
         val windowStopRunnable = Runnable {
-            if (sampling) {
-                stopSampling()
+            try {
+                if (sampling) {
+                    stopSampling()
+                }
+            } catch (error: Exception) {
+                Apm.recordInternalError(ERROR_TAG_SAMPLING, error)
             }
         }
         activeSamplingRunnable = samplingRunnable
@@ -110,21 +128,25 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
         samplingHandler.post(samplingRunnable)
 
         // 设置窗口结束回调（仅在仍处于本次活跃采样时自动停止并汇报）
-        samplingHandler.postDelayed(windowStopRunnable, config.samplingWindowMs)
+        samplingHandler.postDelayed(windowStopRunnable, effectiveSamplingWindowMs)
     }
 
     /**
      * 停止栈采样并输出结果。
-     * 按出现次数排序，取 Top N 热点方法。
+     * 按出现次数排序，取 Top N 热点方法；多次停止时后续仅返回空列表与 0 样本，不重复上报旧窗口热点。
      */
     fun stopSampling() {
         val (topMethods, samples) = finishSamplingLocked()
         // 结果回调在监视器之外执行：回调会进入 Apm.emit 并可能同步调用宿主业务上下文 provider，
         // 持锁回调会让主线程 Finished 路径的 startSampling() 被采样线程上的宿主代码阻塞。
-        onSamplingComplete?.invoke(topMethods, samples)
+        try {
+            onSamplingComplete?.invoke(topMethods, samples)
+        } catch (error: Exception) {
+            Apm.recordInternalError(ERROR_TAG_SAMPLING_CALLBACK, error)
+        }
     }
 
-    /** 原子地停止采样并取出 Top N 结果快照；调用方在监视器之外消费回调。 */
+    /** 原子地停止采样、取出并清空 Top N 结果快照；调用方在监视器之外消费回调。 */
     @Synchronized
     private fun finishSamplingLocked(): Pair<List<MethodSample>, Int> {
         sampling = false
@@ -134,46 +156,57 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
         activeSamplingRunnable = null
         activeWindowStopRunnable = null
 
-        // 排序并取 Top N
+        val count = sampleCount.getAndSet(0)
+        // 排序并取 Top N，然后清空避免后续重复 stopSampling 再次上报同一窗口
         val topMethods = hotMethods.entries
             .sortedByDescending { it.value.get() }
-            .take(config.topMethodCount)
+            .take(effectiveTopMethodCount)
             .map { MethodSample(it.key, it.value.get()) }
-        return topMethods to sampleCount.get()
+        hotMethods.clear()
+        return topMethods to count
     }
 
     /**
      * 抓取主线程堆栈并统计方法热点。
-     * 遍历堆栈元素，将每个方法签名计数 +1。
+     * 先按类名过滤系统/框架帧避免无效字符串拼接，并在单次采样内按方法签名去重（防止递归帧放大计数）。
      */
     private fun captureMainThreadStack() {
         val mainThread = Looper.getMainLooper().thread
         val stackTrace = mainThread.stackTrace
-        // 遍历堆栈元素，跳过所有系统/框架类帧，只保留宿主代码
-        for (element in stackTrace) {
-            val signature = "${element.className}.${element.methodName}"
-            // 跳过系统类
-            if (shouldSkip(signature)) {
-                continue
+        synchronized(this) {
+            if (!sampling) {
+                return
             }
-            hotMethods.getOrPut(signature) { AtomicInteger(0) }.incrementAndGet()
+            seenInSample.clear()
+            for (element in stackTrace) {
+                if (shouldSkipClass(element.className)) {
+                    continue
+                }
+                val signature = "${element.className}.${element.methodName}"
+                if (seenInSample.add(signature)) {
+                    hotMethods.getOrPut(signature) { AtomicInteger(0) }.incrementAndGet()
+                }
+            }
+            seenInSample.clear()
+            sampleCount.incrementAndGet()
         }
     }
 
     /**
-     * 判断方法签名是否应跳过。
+     * 判断类名是否应跳过。
      * 过滤掉系统类和框架类，只保留业务方法。
      */
-    private fun shouldSkip(signature: String): Boolean {
-        // 跳过 Android 系统类、Java 标准库及 APM 慢方法模块自身包装帧
-        return signature.startsWith("android.")
-                || signature.startsWith("androidx.")
-                || signature.startsWith("java.")
-                || signature.startsWith("javax.")
-                || signature.startsWith("kotlin.")
-                || signature.startsWith("com.android.")
-                || signature.startsWith("sun.")
-                || signature.startsWith(APM_SLOW_METHOD_PACKAGE_PREFIX)
+    private fun shouldSkipClass(className: String): Boolean {
+        // 跳过 Android 系统类、ART/Dalvik 帧、Java 标准库及 APM 慢方法模块自身包装帧
+        return className.startsWith("android.")
+                || className.startsWith("androidx.")
+                || className.startsWith("java.")
+                || className.startsWith("javax.")
+                || className.startsWith("kotlin.")
+                || className.startsWith("com.android.")
+                || className.startsWith("dalvik.")
+                || className.startsWith("sun.")
+                || className.startsWith(APM_SLOW_METHOD_PACKAGE_PREFIX)
     }
 
     /**
@@ -200,5 +233,13 @@ class StackSamplingProfiler(private val config: SlowMethodConfig) {
         private const val THREAD_NAME = "apm-stack-sampler"
         /** APM 慢方法模块包名前缀，避免把监控框架帧计入业务热点。 */
         private const val APM_SLOW_METHOD_PACKAGE_PREFIX = "com.apm.slowmethod."
+        /** 最短采样间隔（毫秒），避免 0ms 紧循环。 */
+        private const val MIN_SAMPLING_INTERVAL_MS = 1L
+        /** 最短采样窗口（毫秒）。 */
+        private const val MIN_SAMPLING_WINDOW_MS = 1L
+        /** 自监控 tag：采样循环异常隔离。 */
+        private const val ERROR_TAG_SAMPLING = "stack_sampling_loop"
+        /** 自监控 tag：采样完成回调异常隔离。 */
+        private const val ERROR_TAG_SAMPLING_CALLBACK = "stack_sampling_callback"
     }
 }

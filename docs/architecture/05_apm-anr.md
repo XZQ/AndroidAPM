@@ -15,7 +15,7 @@
 - `SigquitFlagPoller` 在普通线程轮询 flag
 - `SigquitAnalysisDispatcher` 调度实际分析，避免在 signal context 执行 JVM 工作
 
-Native 安装失败时启动 Watchdog。Watchdog 按 5s interval 在 main Handler 投递 tick；超过 5s timeout 判定阻塞。
+Watchdog 始终启动（同时在每轮循环中驱动 `SigquitFlagPoller` 轮询）；Native 安装失败时降级为 Watchdog-only。Watchdog 按 5s interval 在 main Handler 投递 tick；超过 5s timeout 判定阻塞。
 
 Native 生命周期契约（进程级资源）：
 
@@ -57,7 +57,7 @@ ANR 报告不再进入 shared dispatcher queue，也不经过 sampling、aggrega
 
 ## 线程与资源
 
-Watchdog（`apm-anr-watchdog`）、flag poll 和 SIGQUIT analysis（`apm-anr-analysis`，刻意区别于 native 接收线程 `apm-anr-sigquit`，便于 trace 归因）为命名 daemon/measurement 线程。分析可能读取文件和多次采样，但不在 signal handler 或主线程执行。每次模块启动拥有独立、永久取消的 detection session，隔离 tick、blocked 状态、dedup 和分析结果；停止后迟到采样不进入新模块会话。最终 critical 交接使用捕获的 `ApmContext.emitInSession`，业务上下文在门禁外采集，取消不等待任意宿主 store；已经准入的同步交接由 core 撤回屏障负责清理证明。
+Watchdog（`apm-anr-watchdog`，同线程驱动 flag poll）为命名 daemon/background 线程，SIGQUIT analysis（`apm-anr-analysis`，刻意区别于 native 接收线程 `apm-anr-sigquit`，便于 trace 归因）为命名 daemon/measurement 线程。分析可能读取文件和多次采样，但不在 signal handler 或主线程执行。每次模块启动拥有独立、永久取消的 detection session，隔离 tick、blocked 状态、dedup 和分析结果；停止后迟到采样不进入新模块会话。最终 critical 交接使用捕获的 `ApmContext.emitInSession`，业务上下文在门禁外采集，取消不等待任意宿主 store；已经准入的同步交接由 core 撤回屏障负责清理证明。
 
 ## 降级与边界
 

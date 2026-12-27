@@ -13,9 +13,12 @@ import android.os.Process
  *   避免主进程被误判为非主进程而在 MAIN_PROCESS_ONLY 策略下静默跳过初始化。
  */
 fun Context.currentProcessNameCompat(): String {
-    // API 28+ 直接获取，无需遍历进程列表
+    // API 28+ 直接获取，无需遍历进程列表；部分沙箱/双开/早初始化时机可能返回 null 或空串，回退到下述查询。
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        return Application.getProcessName()
+        val processName: String? = Application.getProcessName()
+        if (!processName.isNullOrEmpty()) {
+            return processName
+        }
     }
     // 低版本：通过 ActivityManager 查询当前 PID 对应的进程名。
     // 部分 OEM/低内存场景会返回 null 或空列表；此时回退包名而非空串，

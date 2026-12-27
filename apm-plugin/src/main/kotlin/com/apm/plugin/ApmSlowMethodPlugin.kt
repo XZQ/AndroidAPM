@@ -87,6 +87,9 @@ class ApmSlowMethodPlugin : Plugin<Project> {
         instrumentationRegistered = true
 
         androidComponents.onVariants { variant ->
+            if (!extension.enabled) {
+                return@onVariants
+            }
             // 仅插桩当前 project，避免把 APM SDK 依赖类插桩后造成 Tracer 递归。
             variant.instrumentation.transformClassesWith(
                 ApmSlowMethodAsmClassVisitorFactory::class.java,
@@ -173,7 +176,7 @@ abstract class ApmSlowMethodAsmClassVisitorFactory :
     override fun createClassVisitor(classContext: com.android.build.api.instrumentation.ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor {
         // 具体类名由 visitor.visit() 捕获，避免依赖 AGP 内部 class name 表示格式。
         return ApmClassTransformer.createClassVisitor(
-            api = Opcodes.ASM9,
+            api = instrumentationContext.apiVersion.get(),
             classVisitor = nextClassVisitor
         )
     }

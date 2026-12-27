@@ -24,6 +24,9 @@ class RateLimiter(
     /** 至少保留 1 个桶，避免非正配置导致刚创建的桶在入表瞬间被逐出而使限流失效。 */
     private val effectiveMaxBuckets = maxBuckets.coerceAtLeast(1)
 
+    /** 至少 1 毫秒的补充窗口，避免非正配置在每次调用时重置令牌而使限流失效。 */
+    private val effectiveWindowMs = windowMs.coerceAtLeast(1L)
+
     /**
      * key → 令牌桶映射。
      * access-order 模式：每次访问将条目移至末尾，头部即最久未使用；
@@ -48,14 +51,15 @@ class RateLimiter(
         eventsPerWindow: Int = maxEventsPerWindow,
         refillWindowMs: Long = windowMs
     ): Boolean {
+        val clampedWindowMs = refillWindowMs.coerceAtLeast(1L)
         // 同步保护 LinkedHashMap 的访问顺序调整与 LRU 逐出
         val bucket = synchronized(buckets) {
             val existing = buckets[key]
-            if (existing != null && existing.matches(eventsPerWindow, refillWindowMs)) {
+            if (existing != null && existing.matches(eventsPerWindow, clampedWindowMs)) {
                 existing
             } else {
                 // A verified dynamic policy change replaces only the affected bucket.
-                TokenBucket(eventsPerWindow, refillWindowMs).also { replacement ->
+                TokenBucket(eventsPerWindow, clampedWindowMs).also { replacement ->
                     buckets[key] = replacement
                 }
             }
@@ -74,7 +78,7 @@ class RateLimiter(
     internal fun maxEventsPerWindow(): Int = maxEventsPerWindow
 
     /** Returns the application-bundled default refill window. */
-    internal fun windowMs(): Long = windowMs
+    internal fun windowMs(): Long = effectiveWindowMs
 
     /** 清除所有桶，重置限流状态。 */
     fun reset() {

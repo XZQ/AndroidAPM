@@ -31,8 +31,9 @@ class ExitReasonCollectorTest {
         val emitted = mutableListOf<Triple<String, ApmSeverity, Map<String, Any?>>>()
 
         /** emit 回调。 */
-        fun emit(record: ExitRecord, name: String, severity: ApmSeverity, fields: Map<String, Any?>) {
+        fun emit(record: ExitRecord, name: String, severity: ApmSeverity, fields: Map<String, Any?>): Boolean {
             emitted += Triple(name, severity, fields)
+            return true
         }
     }
 
@@ -170,6 +171,25 @@ class ExitReasonCollectorTest {
 
         assertTrue(recorder.emitted.isEmpty())
         assertEquals(5_000L, store.value)
+    }
+
+    /** emit 锁内检测到会话已取消（返回 false）时，不得推进水位导致记录永久丢失。 */
+    @Test
+    fun `cancelled emit does not advance watermark`() {
+        val store = FakeTimestampStore(value = 1_000L)
+        val collector = ExitReasonCollector(
+            source = {
+                listOf(
+                    ExitRecord(timestampMs = 2_000L, reasonCode = REASON_CRASH, description = "crash", importance = 100)
+                )
+            },
+            timestampStore = store,
+            emit = { _, _, _, _ -> false }
+        )
+
+        collector.collectOnce()
+
+        assertEquals(1_000L, store.value)
     }
 
     companion object {

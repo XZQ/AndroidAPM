@@ -95,10 +95,12 @@ def kotlin_stdlib() -> Path:
         )
     )
     version = str(catalog["versions"]["kotlin"])
+    gradle_user_home = Path(
+        os.environ.get("GRADLE_USER_HOME") or (Path.home() / ".gradle")
+    )
     candidates = sorted(
         (
-            Path.home()
-            / ".gradle"
+            gradle_user_home
             / "caches"
             / "modules-2"
             / "files-2.1"
@@ -107,9 +109,9 @@ def kotlin_stdlib() -> Path:
             / version
         ).glob(f"*/kotlin-stdlib-{version}.jar")
     )
-    if len(candidates) != 1:
+    if not candidates:
         raise RuntimeError(
-            f"Expected one Kotlin stdlib {version} JAR, found {candidates}"
+            f"Expected Kotlin stdlib {version} JAR under {gradle_user_home}, found none"
         )
     return candidates[0]
 
@@ -276,7 +278,7 @@ def main() -> int:
         environment["PATH"] = (
             f"{selected_java_home / 'bin'}{os.pathsep}{environment.get('PATH', '')}"
         )
-        wrapper = "gradlew.bat" if os.name == "nt" else "./gradlew"
+        wrapper = str(REPOSITORY_ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
         run(
             [
                 wrapper,
@@ -293,16 +295,15 @@ def main() -> int:
             server_repo / ".venv" / ("Scripts" if os.name == "nt" else "bin"),
             "python",
         )
-        model_candidates = sorted(
-            path
-            for path in (REPOSITORY_ROOT / "apm-model" / "build" / "libs").glob(
-                "apm-model-*.jar"
+        catalog = tomllib.loads(
+            (REPOSITORY_ROOT / "gradle" / "libs.versions.toml").read_text(
+                encoding="utf-8"
             )
-            if not path.name.endswith("-sources.jar")
         )
-        if len(model_candidates) != 1:
-            raise RuntimeError(f"Expected one apm-model runtime JAR, found {model_candidates}")
-        model_jar = model_candidates[0]
+        apm_version = str(catalog["versions"]["apm"])
+        model_jar = (
+            REPOSITORY_ROOT / "apm-model" / "build" / "libs" / f"apm-model-{apm_version}.jar"
+        )
         uploader_jar = (
             REPOSITORY_ROOT
             / "apm-uploader"

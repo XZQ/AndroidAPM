@@ -155,69 +155,124 @@ internal class PersistentUploadWorker(
             }
 
             val startedAt = ApmClock.monotonicTimeMillis()
-            val uploaded = uploadOnce(batch)
-            // Consent erasure may already have closed storage after a timed-out shutdown. Never
-            // acknowledge, retry, prune, or send another event after the stop flag is observed.
-            if (!running) return
-            if (uploaded) {
-                val ids = batch.map(PendingEvent::id)
-                try {
-                    val acknowledged = store.acknowledgeClaim(ownerId, ids)
-                    // A short lease may expire during a custom transport
-                    // call; an ownership mismatch intentionally leaves the
-                    // row durable for the new owner.
-                    if (acknowledged != ids.size) {
-                        logger.w("Acknowledged $acknowledged/${ids.size} uploaded rows because claim ownership changed")
-                    }
-                } catch (error: Exception) {
-                    logger.e("Failed to acknowledge uploaded events", error)
-                    Apm.recordInternalError(ERROR_ACKNOWLEDGE, error)
+            if (uploader is BatchApmUploader) {
+                val uploaded = uploadBatchOnce(batch)
+                // Consent erasure may already have closed storage after a timed-out shutdown. Never
+                // acknowledge, retry, prune, or send another event after the stop flag is observed.
+                if (!running) return
+                if (uploaded) {
+                    acknowledgeRows(batch.map(PendingEvent::id))
+                    selfMonitor?.recordUploadLatency(ApmClock.elapsedMillisSince(startedAt))
+                } else {
+                    failAndBackoff(batch, batch.map(PendingEvent::id))
                 }
-                selfMonitor?.recordUploadLatency(ApmClock.elapsedMillisSince(startedAt))
             } else {
-                val ids = batch.map(PendingEvent::id)
-                try {
-                    store.failClaim(ownerId, ids)
-                } catch (error: Exception) {
-                    logger.e("Failed to update persistent retry counters", error)
-                    Apm.recordInternalError(ERROR_FAIL_CLAIM, error)
+                // Single-event uploaders must acknowledge succeeded items individually, fail only
+                // the item that errored, and release unattempted peers without bumping retryCount.
+                val succeededIds = ArrayList<Long>(batch.size)
+                var failedRow: PendingEvent? = null
+                for (row in batch) {
+                    if (!running) return
+                    val ok = try {
+                        uploader.upload(row.event)
+                    } catch (error: Exception) {
+                        logger.e("Persistent upload attempt failed", error)
+                        Apm.recordInternalError(ERROR_UPLOAD, error)
+                        false
+                    }
+                    if (!running) return
+                    if (ok) {
+                        succeededIds += row.id
+                    } else {
+                        failedRow = row
+                        break
+                    }
                 }
-                // Prune after the failed claim is released. Waiting for an empty outbox would
-                // let a permanently failing row be selected forever and never reach cleanup.
-                pruneExpiredRows()
-                // Rows remain durable; wait before selecting them again.
-                // 服务端 Retry-After 建议优先于本地指数退避
-                val retryAttempt = (batch.maxOfOrNull(PendingEvent::retryCount)?.plus(1) ?: 1)
-                    .coerceAtMost(MAX_BACKOFF_ATTEMPT)
-                val retryAfterMs = try {
-                    uploader.retryAfterHintMs()
-                } catch (error: Exception) {
-                    logger.e("Failed to read persistent upload retry hint", error)
-                    Apm.recordInternalError(ERROR_RETRY_HINT, error)
-                    null
+                if (succeededIds.isNotEmpty()) {
+                    acknowledgeRows(succeededIds)
                 }
-                val backoffMs = boundedRetryWaitMs(retryPolicy.delayForAttempt(retryAttempt), retryAfterMs)
-                awaitRetryDeadline(backoffMs)
+                val failed = failedRow
+                if (failed == null) {
+                    selfMonitor?.recordUploadLatency(ApmClock.elapsedMillisSince(startedAt))
+                } else {
+                    val hasUnattemptedPeers = succeededIds.size + 1 < batch.size
+                    failAndBackoff(
+                        failedRows = listOf(failed),
+                        failedIds = listOf(failed.id),
+                        releaseRemainingClaims = hasUnattemptedPeers
+                    )
+                }
             }
         }
     }
 
+    /** Acknowledges uploaded durable rows owned by this worker. */
+    private fun acknowledgeRows(ids: List<Long>) {
+        try {
+            val acknowledged = store.acknowledgeClaim(ownerId, ids)
+            // A short lease may expire during a custom transport
+            // call; an ownership mismatch intentionally leaves the
+            // row durable for the new owner.
+            if (acknowledged != ids.size) {
+                logger.w("Acknowledged $acknowledged/${ids.size} uploaded rows because claim ownership changed")
+            }
+        } catch (error: Exception) {
+            logger.e("Failed to acknowledge uploaded events", error)
+            Apm.recordInternalError(ERROR_ACKNOWLEDGE, error)
+        }
+    }
+
+    /** Records failed rows, releases any unattempted peers, prunes expired rows, and waits for backoff. */
+    private fun failAndBackoff(
+        failedRows: List<PendingEvent>,
+        failedIds: List<Long>,
+        releaseRemainingClaims: Boolean = false
+    ) {
+        try {
+            store.failClaim(ownerId, failedIds)
+        } catch (error: Exception) {
+            logger.e("Failed to update persistent retry counters", error)
+            Apm.recordInternalError(ERROR_FAIL_CLAIM, error)
+        }
+        if (releaseRemainingClaims) {
+            // Release remaining claimed rows after failClaim so only unattempted peers keep retryCount intact.
+            try {
+                store.releaseClaims(ownerId)
+            } catch (error: Exception) {
+                logger.e("Failed to release unattempted persistent claims", error)
+                Apm.recordInternalError(ERROR_RELEASE_CLAIMS, error)
+            }
+        }
+        // Prune after the failed claim is released. Waiting for an empty outbox would
+        // let a permanently failing row be selected forever and never reach cleanup.
+        pruneExpiredRows()
+        // Rows remain durable; wait before selecting them again.
+        // 服务端 Retry-After 建议优先于本地指数退避
+        val retryAttempt = (failedRows.maxOfOrNull(PendingEvent::retryCount)?.plus(1) ?: 1)
+            .coerceAtMost(MAX_BACKOFF_ATTEMPT)
+        val retryAfterMs = try {
+            uploader.retryAfterHintMs()
+        } catch (error: Exception) {
+            logger.e("Failed to read persistent upload retry hint", error)
+            Apm.recordInternalError(ERROR_RETRY_HINT, error)
+            null
+        }
+        val backoffMs = boundedRetryWaitMs(retryPolicy.delayForAttempt(retryAttempt), retryAfterMs)
+        awaitRetryDeadline(backoffMs)
+    }
+
     /**
-     * Uploads one batch exactly once.
+     * Uploads one batch exactly once through a [BatchApmUploader].
      * processLoop 的重选 + markRetry 是唯一重试层，此处不做内层循环。
      *
      * @param batch durable rows
      * @return true when the complete batch was accepted
      */
-    private fun uploadOnce(batch: List<PendingEvent>): Boolean {
+    private fun uploadBatchOnce(batch: List<PendingEvent>): Boolean {
         if (!running) return false
         val events = batch.map(PendingEvent::event)
         return try {
-            if (uploader is BatchApmUploader) {
-                uploader.uploadBatch(events)
-            } else {
-                events.all { running && uploader.upload(it) }
-            }
+            (uploader as BatchApmUploader).uploadBatch(events)
         } catch (error: Exception) {
             logger.e("Persistent upload attempt failed", error)
             Apm.recordInternalError(ERROR_UPLOAD, error)

@@ -19,9 +19,9 @@ This is the repository-local handoff entry for AndroidAPM. Treat the current sou
 ## Current Verified Baseline
 
 - Gradle 9.6.0, AGP 9.5.2, Kotlin 2.2.21, and JDK 21 for the daemon and Java/Kotlin compilation and tests across all four Gradle build roots. JVM bytecode target is 21. Android compileSdk is 36, minSdk is 24, and targetSdk is 34.
-- The project has 27 build units, 170 main sources, and 132 test and benchmark sources in Gradle source sets. The five Python test files are counted separately.
+- The project has 27 build units, 171 main sources, and 132 test and benchmark sources in Gradle source sets. The five Python test files are counted separately.
 - Use `python tools/verify_ci.py` with `JAVA_HOME` set to JDK 21. The gate checks 24 ABI baselines, four strict dependency verification files, 25 local Maven coordinates, and a build of the independent Maven consumer.
-- Current automated verification runs 1023 root Android, model, and Gradle plugin tests (133 suites: 127/935 root Android, 5/65 model, 1/23 plugin) plus 61 Python gate/benchmark tests (16 release verifier, 45 benchmark/device-lab), 24 ABI baselines, four strict dependency verification sets (`668/412/383/310`), local 25-coordinate publication + isolated Maven consumer build (the published version lives once in `gradle/libs.versions.toml` for both Gradle roots, the release verifier fails closed when the catalog entry and `ApmWireProtocol.SDK_VERSION` disagree with the candidate version, and POM metadata/repositories/optional signing come from the shared `com.apm.release-publish` convention plugin in `build-logic`), and 40-file documentation checks. See the [project baseline](docs/Android_APM_项目文档.md) and [historical verification](docs/HISTORICAL_VERIFICATION.md).
+- Current automated verification runs 1039 root Android, model, and Gradle plugin tests (133 suites: 127/949 root Android, 5/66 model, 1/24 plugin) plus 63 Python gate/benchmark tests (16 release verifier, 47 benchmark/device-lab), 24 ABI baselines, four strict dependency verification sets (`668/412/383/310`), local 25-coordinate publication + isolated Maven consumer build (the published version lives once in `gradle/libs.versions.toml` for both Gradle roots, the release verifier fails closed when the catalog entry and `ApmWireProtocol.SDK_VERSION` disagree with the candidate version, and POM metadata/repositories/optional signing come from the shared `com.apm.release-publish` convention plugin in `build-logic`), and 40-file documentation checks (165 local links and heading anchors). See the [project baseline](docs/Android_APM_项目文档.md) and [historical verification](docs/HISTORICAL_VERIFICATION.md).
 
 ## Project Boundary
 
@@ -33,9 +33,9 @@ The default runtime path is:
 monitor module
   -> Apm.emit (caller captures timestamp/thread/context/payload snapshots)
   -> bounded dispatcher queue (2048 events + 8 MiB estimated retained bytes; default 75% high-water / 50% per-module NORMAL/LOW share; higher priority may evict enough oldest lower-priority entries; lock-free worker occupancy release and bounded 250 us producer overlap wait)
-  -> signed dynamic sampling, optional aggregation, dynamic rate limiting, and default-on PII sanitization
+  -> signed dynamic sampling, PII sanitization before optional aggregation (or after dynamic rate limiting for direct events)
   -> appendBatch (up to 32 drained events)
-  -> SQLite durable outbox v4 (50,000 rows; 64 MiB live-payload budget; 256 KiB per-event soft limit; unique eventId; `idx_priority_desc_ts` claim ordering index added at schema v4, v3→v4 is additive)
+  -> SQLite durable outbox v5 (50,000 rows; 64 MiB live-payload budget; 256 KiB per-event soft limit; unique eventId; `idx_priority_desc_ts` claim ordering index added at schema v4, unused `idx_lease_expiry_priority_ts` dropped at schema v5, migrations preserve all rows)
   -> claim(owner, lease, expiry) -> PersistentUploadWorker
   -> BatchApmUploader / HttpApmUploader / custom uploader
   -> integrator-owned collector

@@ -28,7 +28,7 @@ internal class MonitoringWebViewClient(
     /** Monitoring callback target. */
     private val module: WebviewModule,
     /** Host-owned client whose behavior must be preserved. */
-    private val delegate: WebViewClient
+    internal val delegate: WebViewClient
 ) : WebViewClient() {
     /** Coordinates per-view snapshot replacement with background resource admission. */
     private val snapshotLock = Any()

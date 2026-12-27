@@ -128,4 +128,27 @@ class ApmEventTest {
         val values = ApmEventKind.values()
         assertEquals(3, values.size)
     }
+
+    /** Value equality and hashCode must reflect the V3 occurrence snapshot. */
+    @Test
+    fun `equality and hashCode include occurrence snapshot`() {
+        val base = ApmEvent(module = "core", name = "metric", timestamp = 1_000L, eventId = "evt-occ")
+        val firstOcc = ApmOccurrenceContext(
+            serviceVersion = "1.0.0",
+            versionCode = "10",
+            appBuild = "build-1",
+            variant = "release",
+            installationId = "install-a"
+        )
+        val secondOcc = firstOcc.copy(serviceVersion = "1.0.1")
+
+        val withFirst = base.withOccurrenceContext(firstOcc)
+        val withFirstAgain = base.withOccurrenceContext(firstOcc)
+        val withSecond = base.withOccurrenceContext(secondOcc)
+
+        assertNotEquals(base, withFirst)
+        assertNotEquals(withFirst, withSecond)
+        assertEquals(withFirst, withFirstAgain)
+        assertEquals(withFirst.hashCode(), withFirstAgain.hashCode())
+    }
 }

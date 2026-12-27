@@ -20,7 +20,7 @@ module.onBinderCallComplete(interfaceName, methodName, durationMs)
 
 - 普通线程 slow threshold：500ms
 - 主线程 threshold：100ms
-- main-thread 调用带 stack（最大 4000 chars）
+- 超阈值调用均带当前线程 stack（最大 4000 chars；主线程为 ERROR，非主线程为 WARN）
 - 所有显式调用进入固定 50 次窗口，输出 count/total/average/max/slow count
 
 事件：`slow_binder_call`, `binder_call_aggregation`。

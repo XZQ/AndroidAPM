@@ -204,7 +204,6 @@ internal object CanonicalRemoteConfigJson {
             ?: throw IllegalArgumentException("Invalid UTC timestamp")
         require(position.index == base.length) { "Invalid UTC timestamp" }
         val millis = fraction.take(MILLISECOND_DIGITS).padEnd(MILLISECOND_DIGITS, '0')
-            .ifEmpty { "0" }
             .toLong()
         return parsed.time + millis
     }

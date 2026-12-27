@@ -41,7 +41,9 @@ internal class HprofDumper(
     /** Production bridge resolves host context before asking this dumper to guard final admission. */
     private val guardedReport: ((MemoryReport, (() -> Boolean) -> Boolean) -> Unit)? = null,
     /** Filename timestamp source; exclusive creation also protects repeated dumps in the same millisecond. */
-    private val wallTimeMillis: () -> Long = ApmClock::wallTimeMillis
+    private val wallTimeMillis: () -> Long = ApmClock::wallTimeMillis,
+    /** Injectable fork dump boundary for unit testing; null defaults to the fail-closed JNI entry. */
+    private val forkDumpAction: ((String) -> Int)? = null
 ) {
     /** Serializes permanent closure with final event delivery, never with heap IO. */
     private val sessionLock = Any()
@@ -58,21 +60,24 @@ internal class HprofDumper(
     private var forkDumpAvailable = false
 
     /**
-     * 初始化：尝试加载 fork dump JNI 库。
-     * 如果库加载成功则启用 fork 子进程 dump 模式。
+     * 初始化：检查是否请求 fork dump；由于不依赖私有 ART 符号无法安全在子进程调用
+     * Debug.dumpHprofData，JNI 层会 fail-closed 返回 FORK_ERROR 并回退直接 dump。
      */
+    @Suppress("DEPRECATION")
     fun init() {
         if (!config.enableForkHprofDump) {
-            // fork dump 涉及 fork 后 ART/JNI 兼容性，生产默认关闭。
             logger.d("HprofDumper: fork dump disabled by config, using direct dump")
             return
         }
-        try {
-            // 加载 fork dump JNI 库
-            System.loadLibrary(LIB_APM_DUMPER)
-            // 库加载成功，标记 fork dump 可用
+        if (forkDumpAction != null) {
             forkDumpAvailable = true
-            logger.d("HprofDumper: fork-based dump available")
+            return
+        }
+        try {
+            // 加载 JNI 库后 nativeForkAndDump 会按 fail-closed 契约返回 FORK_ERROR 并安全回退直接 dump
+            System.loadLibrary(LIB_APM_DUMPER)
+            forkDumpAvailable = true
+            logger.w("HprofDumper: fork-based hprof dump fails closed without ART VM suspension; falling back to direct dump")
         } catch (e: UnsatisfiedLinkError) {
             // JNI 库不存在，使用直接 dump 降级方案（有 STW 代价）
             logger.d("HprofDumper: fork lib not available, using direct dump")
@@ -106,6 +111,8 @@ internal class HprofDumper(
      */
     private fun dumpInternal(reason: String) {
         val hprofFile = try {
+            // 系统在低存储下可能清理 cacheDir；每次创建前确保目录存在。
+            hprofDir.mkdirs()
             // Reserve a unique path atomically: timestamps alone collide during repeated/manual dumps.
             File.createTempFile(
                 "${wallTimeMillis()}_${reason.replaceNonAlpha().take(MAX_REASON_FILENAME_LENGTH)}_",
@@ -118,9 +125,10 @@ internal class HprofDumper(
         }
 
         try {
-            // 优先使用 fork 子进程 dump（无 STW）
+            // 优先走 fork 入口；当 JNI fail-closed 返回 FORK_ERROR 时立即安全回退直接 dump
             if (forkDumpAvailable) {
-                val pid = nativeForkAndDump(hprofFile.absolutePath)
+                val pid = forkDumpAction?.invoke(hprofFile.absolutePath)
+                    ?: nativeForkAndDump(hprofFile.absolutePath)
                 if (pid > 0) {
                     // 父进程：等待子进程完成 dump；超时/失败不得上报半成品 hprof
                     if (!waitForChild(pid)) {
@@ -128,7 +136,7 @@ internal class HprofDumper(
                         return
                     }
                 } else if (pid == FORK_ERROR) {
-                    // fork 失败，降级为直接 dump
+                    // fork 不可用或 fail-closed，降级为直接 dump
                     dumpDirectly(hprofFile)
                 }
                 // pid == 0 时不应该到这里（子进程已 _exit）
@@ -178,13 +186,24 @@ internal class HprofDumper(
                 MemoryFields.DUMP_FILE_SIZE_KB to uploadFile.length() / BYTES_PER_KB
             )
         )
+        var admitted = false
+        val trackingHandoff: (() -> Boolean) -> Boolean = { action ->
+            handoff {
+                val accepted = action()
+                admitted = accepted
+                accepted
+            }
+        }
         if (guardedReport != null) {
             // Business-context callbacks run outside our lock; only the final admission is guarded.
-            guardedReport.invoke(report, ::handoff)
+            guardedReport.invoke(report, trackingHandoff)
         } else {
-            handoff { reportSink.emit(report); true }
+            trackingHandoff { reportSink.emit(report); true }
         }
-        discardIfClosed(uploadFile)
+        // Only delete the artifact when shutdown prevented admission; never delete an already-reported dump.
+        if (!admitted) {
+            discardIfClosed(uploadFile)
+        }
     }
 
     /** Discards only this job's artifact after permanent session cancellation. */

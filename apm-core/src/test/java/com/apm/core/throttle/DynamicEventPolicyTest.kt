@@ -64,13 +64,16 @@ class DynamicEventPolicyTest {
 
         assertTrue(policy.shouldSample(event(module = "m".repeat(1_024))))
 
-        val cacheField = DynamicEventPolicy::class.java.getDeclaredField("eventKeys")
+        val cacheField = DynamicEventPolicy::class.java.getDeclaredField("eventKeysByModule")
         cacheField.isAccessible = true
         val cache = cacheField.get(policy) as Map<*, *>
         assertTrue(cache.isEmpty())
 
         assertTrue(policy.shouldSample(event()))
         assertEquals(1, cache.size)
+        val countField = DynamicEventPolicy::class.java.getDeclaredField("cachedKeyCount")
+        countField.isAccessible = true
+        assertEquals(1, (countField.get(policy) as java.util.concurrent.atomic.AtomicInteger).get())
     }
 
     /** Creates one stable event for key resolution. */

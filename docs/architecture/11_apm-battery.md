@@ -1,6 +1,6 @@
 # apm-battery 模块
 
-> 同步日期：2026-12-24｜模块名：`battery`
+> 同步日期：2026-12-27｜模块名：`battery`
 
 ## 目的与真实接入
 
@@ -37,7 +37,7 @@
 
 ## 线程与资源
 
-scheduled background executor 周期检查；BroadcastReceiver 接收电量变化；CPU sampler 读取 proc。活动 tag/时间戳用并发集合保存并定期清理。CPU 基线在首次启动时通过 executor 建立，模块启动线程不读取 `/proc`；模块停止时 `unregisterReceiver` 的 recoverable 异常记为 `battery_receiver_unregister` internal error。
+scheduled background executor 周期检查；BroadcastReceiver 接收电量变化；CPU sampler 读取 proc。活跃 WakeLock/GPS 会话表各有 256 条容量上限（超限淘汰最旧条目，防止未释放的动态 tag 无界增长），且超时仍在持有告警（`wakelock_still_held` / `gps_still_active`）按每条会话边沿触发一次、不再每 60s 重复刷屏（重新 acquire/start 会重新武装）。CPU 基线在首次启动时通过 executor 建立，模块启动线程不读取 `/proc`；模块停止时 `unregisterReceiver` 的 recoverable 异常记为 `battery_receiver_unregister` internal error。
 
 `CpuJiffiesSampler` 在 `/proc/self/stat` 暂时不可读时保留上一次有效基线并跳过该窗口的 CPU 占用计算，恢复后重新建立基线；不会把读失败的 0 值当作真实 tick 下降，避免单次读异常产生虚假的 0% 或溢出占用。stat 行格式不合法（`comm` 之后列数不足或 `utime/stime` 非数字）同样按读取失败处理，而不是以 0 作为新基线。
 

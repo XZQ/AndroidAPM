@@ -50,7 +50,7 @@ internal inline fun executeCriticalAnrHandoff(
  *    - 未被消费则判定主线程阻塞
  *
  * 3. **ANR 原因分类**：
- *    - LOCK / DEADLOCK：主线程等待锁；与其它线程栈顶帧高度相似时记为 DEADLOCK（不构建 wait-for 环）
+ *    - LOCK / DEADLOCK：主线程处于锁等待或 BLOCKED 状态；多次主线程采样堆栈完全一致时记为 DEADLOCK（不构建 wait-for 环）
  *    - IO：主线程阻塞在 IO 操作
  *    - BINDER：主线程阻塞在 Binder transact
  *    - CPU：主线程大量计算
@@ -83,12 +83,6 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
      * 信号处理器只写时间戳，Java 侧经此轮询消费（避免信号上下文 JNI 回调）。
      */
     private val nativeSigquitSource = SigquitFlagSource { nativeConsumeSigquitTimestamp() }
-
-    /**
-     * 测试注入的 SIGQUIT 标志源替身；非空时优先于 native 源。
-     * 仅供同模块单元测试使用。
-     */
-    internal var sigquitFlagSourceOverride: SigquitFlagSource? = null
 
     /** SIGQUIT 标志轮询器，由 watchdog 循环每轮驱动；null 表示 SIGQUIT 检测不可用。 */
     @Volatile
@@ -124,9 +118,8 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
         }
         sigquitRegistered = sigquitReady
 
-        // 组装 SIGQUIT 标志轮询器：测试替身优先，其次 native 源（注册成功时）
-        val flagSource = sigquitFlagSourceOverride
-            ?: if (sigquitReady) nativeSigquitSource else null
+        // 组装 SIGQUIT 标志轮询器：仅在 native 注册成功时启用
+        val flagSource = if (sigquitReady) nativeSigquitSource else null
         sigquitPoller = flagSource?.let { SigquitFlagPoller(it) { onSigquitReceived(session) } }
 
         // Watchdog remains active as the public, portable detection channel.
@@ -214,7 +207,14 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
                 // SIGQUIT 也可能来自 profiler 或 kill -3 的线程转储；先确认主线程确实无响应，
                 // 否则一次正常转储会被误报为 CRITICAL ANR。
                 if (confirmMainThreadUnresponsive(session)) {
-                    handleAnrDetection(session, DETECTION_SIGQUIT)
+                    // 优先采用 watchdog 观测到的真实阻塞时长，使严重 ANR 可达到 anrSevereThresholdMs 判定。
+                    val blockedSince = session.blockedSinceMs.get()
+                    val durationMs = if (blockedSince > 0L) {
+                        maxOf(config.anrTimeoutMs, ApmClock.elapsedMillisSince(blockedSince))
+                    } else {
+                        config.anrTimeoutMs
+                    }
+                    handleAnrDetection(session, DETECTION_SIGQUIT, durationMs)
                 } else {
                     // 主线程仍在响应：撤销调度器为本次分析设置的占位。否则在下一次 watchdog tick
                     // 被消费前（最长一个 checkInterval）若主线程真的阻塞，watchdog 的 getAndSet 会把
@@ -312,6 +312,9 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
             if (!session.isActive()) {
                 break
             }
+
+            // 休眠期间若系统已投递 SIGQUIT，优先消费信号，避免 watchdog 抢占 anrDetected 标记导致信号被丢弃。
+            poller?.pollOnce()
 
             // tick 未被消费且尚未报告过 ANR
             if (!session.tick.get()) {
@@ -478,7 +481,10 @@ class AnrModule(private val config: AnrConfig = AnrConfig()) : ApmModule {
      * @return ANR 原因分类字符串。
      */
     private fun classifyAnrCause(mainStack: String, samples: List<String>): String {
-        return classifyAnrCauseInternal(mainStack, samples)
+        val mainThreadBlocked = runCatching {
+            Looper.getMainLooper().thread.state == Thread.State.BLOCKED
+        }.getOrDefault(false)
+        return classifyAnrCauseInternal(mainStack, samples, mainThreadBlocked)
     }
 
     // ========================================================================
@@ -675,7 +681,7 @@ private val LOCK_INDICATORS = arrayOf(
     "object.wait",
     "locksupport.park",
     "reentrantlock", "abstractqueuedsynchronizer",
-    "wait(", "monitor.enter"
+    "wait("
 )
 
 /** IO 阻塞堆栈指示关键词。 */
@@ -683,7 +689,7 @@ private val IO_INDICATORS = arrayOf(
     "fileinputstream", "fileoutputstream",
     "randomaccessfile", "filechannel",
     "socketinputstream", "socketoutputstream",
-    ".read(", ".write(", "openat"
+    ".read(", ".write("
 )
 
 /** Binder 堆栈指示关键词（真实帧为 Binder.execTransact / BinderProxy.transact / AMS 代理）。 */
@@ -703,11 +709,15 @@ private val BINDER_INDICATORS = arrayOf(
  * @param samples 多次堆栈采样（相同=卡在同一调用点，不同=堆栈在推进）。
  * @return ANR 原因分类字符串。
  */
-internal fun classifyAnrCauseInternal(mainStack: String, samples: List<String>): String {
+internal fun classifyAnrCauseInternal(
+    mainStack: String,
+    samples: List<String>,
+    mainThreadBlocked: Boolean = false
+): String {
     val lowerStack = mainStack.lowercase()
 
-    // 检测锁等待；多次采样堆栈完全相同视为疑似死锁
-    if (LOCK_INDICATORS.any { lowerStack.contains(it) }) {
+    // 检测锁等待（含 Java synchronized 监视器争用导致的 Thread.State.BLOCKED）；多次采样堆栈完全相同视为疑似死锁
+    if (mainThreadBlocked || LOCK_INDICATORS.any { lowerStack.contains(it) }) {
         if (samples.size >= MIN_SAMPLES_FOR_CLASSIFICATION && samples.all { it == samples[0] }) {
             return ANR_CAUSE_DEADLOCK
         }

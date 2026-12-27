@@ -77,6 +77,50 @@ data class ApmEvent(
             event.occurrenceSnapshot = value.copy(nativeFrames = value.nativeFrames.toList())
         }
     }
+
+    /**
+     * Compares all event properties including the V3 [occurrence] snapshot so two events with
+     * distinct occurrence identities never evaluate as equal.
+     */
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ApmEvent) return false
+        return module == other.module &&
+            name == other.name &&
+            kind == other.kind &&
+            severity == other.severity &&
+            priority == other.priority &&
+            timestamp == other.timestamp &&
+            processName == other.processName &&
+            threadName == other.threadName &&
+            scene == other.scene &&
+            foreground == other.foreground &&
+            fields == other.fields &&
+            globalContext == other.globalContext &&
+            extras == other.extras &&
+            eventId == other.eventId &&
+            occurrenceSnapshot == other.occurrenceSnapshot
+    }
+
+    /** Hash code aligned with [equals], incorporating the V3 [occurrence] snapshot. */
+    override fun hashCode(): Int {
+        var result = module.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + kind.hashCode()
+        result = 31 * result + severity.hashCode()
+        result = 31 * result + priority.hashCode()
+        result = 31 * result + timestamp.hashCode()
+        result = 31 * result + processName.hashCode()
+        result = 31 * result + threadName.hashCode()
+        result = 31 * result + (scene?.hashCode() ?: 0)
+        result = 31 * result + (foreground?.hashCode() ?: 0)
+        result = 31 * result + fields.hashCode()
+        result = 31 * result + globalContext.hashCode()
+        result = 31 * result + extras.hashCode()
+        result = 31 * result + eventId.hashCode()
+        result = 31 * result + (occurrenceSnapshot?.hashCode() ?: 0)
+        return result
+    }
 }
 
 /**

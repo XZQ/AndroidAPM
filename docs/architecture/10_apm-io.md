@@ -1,6 +1,6 @@
 # apm-io 模块
 
-> 同步日期：2026-12-19｜模块名：`io`
+> 同步日期：2026-12-27｜模块名：`io`
 
 ## 目的与接入层次
 
@@ -23,7 +23,7 @@ Native target 设置 16 KiB page-size linker alignment；JNI 静态方法绑定�
 - Closeable PhantomReference 泄漏
 - buffer-copy chain 与可选 zero-copy opportunity
 
-事件：`io_issue`, `io_small_buffer`, `io_duplicate_read`, `io_main_thread`, `io_closeable_leak`, `io_fd_leak`, `io_zero_copy_opportunity`, `io_throughput`。吞吐指标是累计快照，每达到 `throughputWindow` 个操作输出一次。显式 wrapper 在执行底层流调用时设置 ThreadLocal 深度，Native 同步回调不重复统计；wrapper 自己使用 `System.nanoTime` 测量 read/write/flush/close 的真实调用边界，因此文件流不双报、内存/自定义流也不会漏掉慢操作。Native 只把实际计时的 read/write 作为 latency，不把 open→close 会话寿命伪装成 close 耗时。duplicate-read 与 small-buffer 对每个路径只输出一次。
+事件：`io_issue`, `io_small_buffer`, `io_duplicate_read`, `io_main_thread`, `io_closeable_leak`, `io_fd_leak`, `io_zero_copy_opportunity`, `io_throughput`。吞吐指标是累计快照，每达到 `throughputWindow` 个操作输出一次。显式 wrapper 在执行底层流调用时设置 ThreadLocal 深度，Native 同步回调不重复统计；wrapper 自己使用 `System.nanoTime` 测量 read/write/flush/close 的真实调用边界，因此文件流不双报、内存/自定义流也不会漏掉慢操作；`IoConfig.largeBufferSize` 在手动回调、Java wrapper 与 Native PLT 读写路径一致生效；`io_issue` 统一使用规范键 `operation`（`IoModule.onIoOperation` 同步保留弃用别名 `opType` 至 0.3.0）。Native 只把实际计时的 read/write 作为 latency，不把 open→close 会话寿命伪装成 close 耗时。`wrapInputStream` 的重复读按流打开次数计数而非按每次 `read()` 分块调用计数；duplicate-read 与 small-buffer 对每个路径只输出一次。
 
 ## 默认配置
 
@@ -42,7 +42,7 @@ Native target 设置 16 KiB page-size linker alignment；JNI 静态方法绑定�
 
 ## 线程与资源
 
-FD monitor 和 ReferenceQueue monitor 是 daemon/background 线程；throughput 通过操作数窗口限制事件频率。duplicate-read/small-buffer/throughput 最多保留 256 个路径，超限吞吐合并到 `<other>`；zero-copy 最多保留 256 条 copy chain，避免高基数路径造成 SDK 内存增长。duplicate-read 路径表饱和后新路径直接放弃、不再竞争全局锁（已存在路径仍无锁递增），避免高基数路径串行化包装读。Native fd session table 由 mutex 与 generation 保护：read/write/close 先做无锁 `in_use`/`generation` 预检查，只有通过后才加锁；fd 复用（generation 不匹配）或 fstat 失败时清除陈旧会话，每次 generation 只做一次 fstat，避免并发读写数据竞争和 close 后 fd 复用串线。会话只保留路径/打开时间/generation，不再累加无人读取的读写字节。xhook 支持时保存 `xhook_unregister` 并在注册失败、ignore 失败或刷新失败时回滚已注册 hook，避免半安装状态残留 PLT 改写。Java 会话表（activeSessions/openFdPaths）上限 4096：未启用 Closeable 泄漏检测时 GC 清理线程不运行，超限逐出最旧会话并同步释放对应的 session/Closeable 引用，保证只创建不 close 的 wrapper 不造成无界增长；`onClose` 不再因会话缺失提前返回，保证引用清理一定执行。`IoSession` 类型已标记 deprecated（计划 0.3.0 移除），运行时路径不依赖它。`countOpenFds` 扫描 `/proc/self/fd` 失败时记为 `io_fd_count` internal error，不再静默返回 0。主线程回调快速构造事件，core 负责异步落盘。
+FD monitor 和 ReferenceQueue monitor 是 daemon/background 线程；throughput 通过操作数窗口限制事件频率。duplicate-read/small-buffer/throughput 最多保留 256 个路径，超限吞吐合并到 `<other>`；zero-copy 最多保留 256 条 copy chain，避免高基数路径造成 SDK 内存增长。duplicate-read 路径表饱和后新路径直接放弃、不再竞争全局锁（已存在路径仍无锁递增），避免高基数路径串行化包装读。Native fd session table 由 mutex 与 generation 保护：read/write/close 先做无锁 `in_use`/`generation` 预检查，只有通过后才加锁；fd 复用（generation 不匹配）或 fstat 失败时清除陈旧会话，每次 generation 只做一次 fstat，避免并发读写数据竞争和 close 后 fd 复用串线。会话只保留路径/打开时间/generation，不再累加无人读取的读写字节。xhook 支持时保存 `xhook_unregister` 并在注册失败、ignore 失败或刷新失败时回滚已注册 hook，避免半安装状态残留 PLT 改写。Java 会话表（有界 FIFO `activeSessionIds` 与 `openFdPaths`）上限 4096：未启用 Closeable 泄漏检测时 GC 清理线程不运行，超限按 O(1) 队头逐出最旧会话并同步释放对应的 `openFdPaths`/Closeable 引用，不再分配只写不读的 `IoSession` 对象；`onClose` 对未注册手动流为安全 no-op（保留 `totalBytes` 参数仅作二进制兼容）。`IoSession` 类型已标记 deprecated（计划 0.3.0 移除），运行时路径不依赖它。`countOpenFds` 扫描 `/proc/self/fd` 失败时记为 `io_fd_count` internal error，不再静默返回 0。主线程回调快速构造事件，core 负责异步落盘。
 
 Java wrapper 在底层 read/write/close 已完成后执行的全部监控 bookkeeping 都有异常隔离；业务看到的结果和异常只来自原始流。
 

@@ -176,6 +176,12 @@ static jmethodID s_on_native_io_event_method = NULL;
 
 /* ======================== Hook 安装状态 ======================== */
 
+/** Serializes nativeInstallIoHooks/nativeUninstallIoHooks and ref-counting across instances. */
+static pthread_mutex_t s_install_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/** Active NativeIoHook instance registrations holding native PLT recording open. */
+static int s_install_refcount = 0;
+
 /** Hook 是否已安装。 */
 static atomic_int s_hooks_installed = 0;
 
@@ -496,27 +502,41 @@ static int resolve_xhook_symbols(void) {
  * 部分注册失败时若保留已注册项，宿主后续自行调用 xhook_refresh 会激活半套 hook，
  * 而 s_hooks_installed 仍为 0，SDK 侧既不上报也不知情。旧版 xhook 无 unregister 时跳过。
  */
-static void rollback_registered_hooks(void) {
+/**
+ * 回滚部分注册的 xhook 条目，防止注册/忽略/刷新失败后残留半套 PLT 映射。
+ *
+ * 注意：xhook_register 只记录 `&s_orig_*`，直到 xhook_refresh 才会写入真实函数指针，
+ * 因此必须按显式注册标志逐项注销，且仅在已调用过 xhook_refresh 时才执行二次刷新。
+ */
+static void rollback_registered_hooks(
+        int reg_open,
+        int reg_openat,
+        int reg_read,
+        int reg_write,
+        int reg_close,
+        int refreshed) {
     if (s_xhook_unregister == NULL) {
         return;
     }
-    if (s_orig_open != NULL) {
+    if (reg_open) {
         s_xhook_unregister(XHOOK_TARGET_REGEX, "open");
     }
-    if (s_orig_openat != NULL) {
+    if (reg_openat) {
         s_xhook_unregister(XHOOK_TARGET_REGEX, "openat");
     }
-    if (s_orig_read != NULL) {
+    if (reg_read) {
         s_xhook_unregister(XHOOK_TARGET_REGEX, "read");
     }
-    if (s_orig_write != NULL) {
+    if (reg_write) {
         s_xhook_unregister(XHOOK_TARGET_REGEX, "write");
     }
-    if (s_orig_close != NULL) {
+    if (reg_close) {
         s_xhook_unregister(XHOOK_TARGET_REGEX, "close");
     }
-    /* 同步刷新使注销生效，恢复被替换的 PLT 项。 */
-    s_xhook_refresh(XHOOK_REFRESH_SYNC);
+    if (refreshed) {
+        /* 仅当此前已触发过刷新时，再同步刷新以恢复被替换的 PLT 项。 */
+        s_xhook_refresh(XHOOK_REFRESH_SYNC);
+    }
 }
 
 /**
@@ -607,15 +627,26 @@ int hooked_open(const char *pathname, int flags, ...) {
     /* 调用原始 open 函数 */
     int fd = s_orig_open(pathname, flags, mode);
 
-    if (should_record_io() && fd >= 0 && is_valid_fd(fd)) {
-        /* 记录 IO 会话 */
-        pthread_mutex_lock(&s_sessions_mutex);
-        io_session_t *session = &s_io_sessions[fd];
-        copy_path_for_session(pathname, session->path);
-        atomic_store(&session->in_use, 1);
-        atomic_store(&session->generation, next_session_generation_locked());
-        atomic_store(&session->validated, 0);
-        pthread_mutex_unlock(&s_sessions_mutex);
+    if (fd >= 0 && is_valid_fd(fd)) {
+        if (should_record_io()) {
+            /* 记录 IO 会话 */
+            pthread_mutex_lock(&s_sessions_mutex);
+            io_session_t *session = &s_io_sessions[fd];
+            copy_path_for_session(pathname, session->path);
+            atomic_store(&session->in_use, 1);
+            atomic_store(&session->generation, next_session_generation_locked());
+            atomic_store(&session->validated, 0);
+            pthread_mutex_unlock(&s_sessions_mutex);
+        } else if (atomic_load(&s_io_sessions[fd].in_use)) {
+            /* Even when skipping recording (e.g. APM-internal open inside callback), clear any
+               stale session on this reused fd so later writes are not misattributed to an old path. */
+            pthread_mutex_lock(&s_sessions_mutex);
+            io_session_t *session = &s_io_sessions[fd];
+            atomic_store(&session->in_use, 0);
+            atomic_store(&session->generation, 0);
+            atomic_store(&session->validated, 0);
+            pthread_mutex_unlock(&s_sessions_mutex);
+        }
     }
 
     return fd;
@@ -638,15 +669,25 @@ int hooked_openat(int dirfd, const char *pathname, int flags, ...) {
     /* 调用原始 openat 函数 */
     int fd = s_orig_openat(dirfd, pathname, flags, mode);
 
-    if (should_record_io() && fd >= 0 && is_valid_fd(fd)) {
-        /* 记录 IO 会话 */
-        pthread_mutex_lock(&s_sessions_mutex);
-        io_session_t *session = &s_io_sessions[fd];
-        copy_path_for_session(pathname, session->path);
-        atomic_store(&session->in_use, 1);
-        atomic_store(&session->generation, next_session_generation_locked());
-        atomic_store(&session->validated, 0);
-        pthread_mutex_unlock(&s_sessions_mutex);
+    if (fd >= 0 && is_valid_fd(fd)) {
+        if (should_record_io()) {
+            /* 记录 IO 会话 */
+            pthread_mutex_lock(&s_sessions_mutex);
+            io_session_t *session = &s_io_sessions[fd];
+            copy_path_for_session(pathname, session->path);
+            atomic_store(&session->in_use, 1);
+            atomic_store(&session->generation, next_session_generation_locked());
+            atomic_store(&session->validated, 0);
+            pthread_mutex_unlock(&s_sessions_mutex);
+        } else if (atomic_load(&s_io_sessions[fd].in_use)) {
+            /* Clear stale session on reused fd even when recording is suppressed. */
+            pthread_mutex_lock(&s_sessions_mutex);
+            io_session_t *session = &s_io_sessions[fd];
+            atomic_store(&session->in_use, 0);
+            atomic_store(&session->generation, 0);
+            atomic_store(&session->validated, 0);
+            pthread_mutex_unlock(&s_sessions_mutex);
+        }
     }
 
     return fd;
@@ -690,7 +731,7 @@ ssize_t hooked_read(int fd, void *buf, size_t count) {
             generation = atomic_load(&s_io_sessions[fd].generation);
         }
     }
-    long long start_ns = record ? get_time_ns() : 0;
+    long long start_ns = (record && generation != 0) ? get_time_ns() : 0;
 
     /* 调用原始 read 函数 */
     ssize_t result = s_orig_read(fd, buf, count);
@@ -740,7 +781,7 @@ ssize_t hooked_write(int fd, const void *buf, size_t count) {
             generation = atomic_load(&s_io_sessions[fd].generation);
         }
     }
-    long long start_ns = record ? get_time_ns() : 0;
+    long long start_ns = (record && generation != 0) ? get_time_ns() : 0;
 
     /* 调用原始 write 函数 */
     ssize_t result = s_orig_write(fd, buf, count);
@@ -780,22 +821,20 @@ ssize_t hooked_write(int fd, const void *buf, size_t count) {
  * syscall 耗时，也不向 Java 层发通知（读写吞吐已在 read/write 回调中逐次上报）。
  */
 int hooked_close(int fd) {
-    int record = should_record_io();
     int had_session = 0;
-
     unsigned long generation = 0;
-    if (record && is_valid_fd(fd)) {
-        if (atomic_load(&s_io_sessions[fd].in_use)) {
-            generation = atomic_load(&s_io_sessions[fd].generation);
-            had_session = 1;
-        }
+    /* Always observe and clear active fd sessions on close, even inside APM callbacks,
+       so a closed fd never leaves a stale path behind for subsequent reuse. */
+    if (is_valid_fd(fd) && atomic_load(&s_io_sessions[fd].in_use)) {
+        generation = atomic_load(&s_io_sessions[fd].generation);
+        had_session = 1;
     }
 
     /* 调用原始 close 函数 */
     int result = s_orig_close(fd);
 
     /* Clear only the generation closed by this call; close lifetime is not syscall latency. */
-    if (record && result == 0 && had_session) {
+    if (result == 0 && had_session) {
         pthread_mutex_lock(&s_sessions_mutex);
         if (atomic_load(&s_io_sessions[fd].in_use) &&
             atomic_load(&s_io_sessions[fd].generation) == generation) {
@@ -880,8 +919,11 @@ JNIEXPORT void JNICALL
 Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
         JNIEnv *env,
         jobject thiz) {
+    pthread_mutex_lock(&s_install_mutex);
     if (atomic_load(&s_hooks_installed)) {
+        s_install_refcount++;
         atomic_store(&s_recording_enabled, 1);
+        pthread_mutex_unlock(&s_install_mutex);
         LOG_D("IO hooks already patched, recording re-enabled");
         return;
     }
@@ -889,12 +931,18 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     LOG_D("Installing IO hooks via xhook...");
 
     if (!resolve_xhook_symbols()) {
+        pthread_mutex_unlock(&s_install_mutex);
         /* Host apps without optional libxhook.so follow the expected UnsatisfiedLinkError fallback. */
         throw_unsatisfied_link(env, "libxhook.so is not available; falling back to Java IO proxy");
         return;
     }
 
     int failures = 0;
+    int reg_open = 0;
+    int reg_openat = 0;
+    int reg_read = 0;
+    int reg_write = 0;
+    int reg_close = 0;
 
     /* 注册 open hook */
     int ret = s_xhook_register(
@@ -903,7 +951,9 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
             (void *)hooked_open,
             (void **)&s_orig_open
     );
-    if (ret != 0) {
+    if (ret == 0) {
+        reg_open = 1;
+    } else {
         LOG_E("Failed to register hook for open, ret=%d", ret);
         failures++;
     }
@@ -915,7 +965,9 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
             (void *)hooked_openat,
             (void **)&s_orig_openat
     );
-    if (ret != 0) {
+    if (ret == 0) {
+        reg_openat = 1;
+    } else {
         LOG_E("Failed to register hook for openat, ret=%d", ret);
         failures++;
     }
@@ -927,7 +979,9 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
             (void *)hooked_read,
             (void **)&s_orig_read
     );
-    if (ret != 0) {
+    if (ret == 0) {
+        reg_read = 1;
+    } else {
         LOG_E("Failed to register hook for read, ret=%d", ret);
         failures++;
     }
@@ -939,7 +993,9 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
             (void *)hooked_write,
             (void **)&s_orig_write
     );
-    if (ret != 0) {
+    if (ret == 0) {
+        reg_write = 1;
+    } else {
         LOG_E("Failed to register hook for write, ret=%d", ret);
         failures++;
     }
@@ -951,13 +1007,16 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
             (void *)hooked_close,
             (void **)&s_orig_close
     );
-    if (ret != 0) {
+    if (ret == 0) {
+        reg_close = 1;
+    } else {
         LOG_E("Failed to register hook for close, ret=%d", ret);
         failures++;
     }
 
     if (failures > 0) {
-        rollback_registered_hooks();
+        rollback_registered_hooks(reg_open, reg_openat, reg_read, reg_write, reg_close, 0);
+        pthread_mutex_unlock(&s_install_mutex);
         throw_illegal_state(env, "xhook registration failed; falling back to Java IO proxy");
         return;
     }
@@ -965,7 +1024,8 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     /* xhook matches caller ELF pathnames, not libc itself; exclude both hook engines. */
     if (s_xhook_ignore(XHOOK_SELF_REGEX, NULL) != 0 ||
         s_xhook_ignore(XHOOK_LIBRARY_REGEX, NULL) != 0) {
-        rollback_registered_hooks();
+        rollback_registered_hooks(reg_open, reg_openat, reg_read, reg_write, reg_close, 0);
+        pthread_mutex_unlock(&s_install_mutex);
         throw_illegal_state(env, "xhook self-ignore registration failed; falling back to Java IO proxy");
         return;
     }
@@ -974,11 +1034,14 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
     ret = s_xhook_refresh(XHOOK_REFRESH_SYNC);
     if (ret != 0) {
         LOG_E("xhook_refresh failed, ret=%d", ret);
-        rollback_registered_hooks();
+        rollback_registered_hooks(reg_open, reg_openat, reg_read, reg_write, reg_close, 1);
+        pthread_mutex_unlock(&s_install_mutex);
         throw_illegal_state(env, "xhook_refresh failed; falling back to Java IO proxy");
     } else {
+        s_install_refcount = 1;
         atomic_store(&s_hooks_installed, 1);
         atomic_store(&s_recording_enabled, 1);
+        pthread_mutex_unlock(&s_install_mutex);
         LOG_D("IO hooks installed successfully");
     }
 }
@@ -987,7 +1050,7 @@ Java_com_apm_io_NativeIoHook_nativeInstallIoHooks(
  * 停止 IO 记录并清理会话表。
  *
  * 注意：PLT Hook 框架在运行时不支持完全卸载，
- * 此函数通过 recording flag 停止 hook 快路径记录，但已修改的 PLT 项不会恢复。
+ * 此函数通过引用计数控制 recording flag；仅当最后一个实例卸载时才关闭记录并清理会话表。
  * s_orig_xxx 函数指针继续有效，因此调用链不会断裂。
  *
  * @param env JNIEnv 指针
@@ -997,8 +1060,17 @@ JNIEXPORT void JNICALL
 Java_com_apm_io_NativeIoHook_nativeUninstallIoHooks(
         JNIEnv *env,
         jobject thiz) {
-    if (!atomic_load(&s_hooks_installed) || !atomic_load(&s_recording_enabled)) {
+    pthread_mutex_lock(&s_install_mutex);
+    if (!atomic_load(&s_hooks_installed) || s_install_refcount <= 0) {
+        pthread_mutex_unlock(&s_install_mutex);
         LOG_D("IO hooks not installed, nothing to uninstall");
+        return;
+    }
+
+    s_install_refcount--;
+    if (s_install_refcount > 0) {
+        pthread_mutex_unlock(&s_install_mutex);
+        LOG_D("IO hooks still referenced by %d instance(s), keeping recording active", s_install_refcount);
         return;
     }
 
@@ -1009,6 +1081,7 @@ Java_com_apm_io_NativeIoHook_nativeUninstallIoHooks(
 
     /* 清理会话表 */
     init_io_sessions();
+    pthread_mutex_unlock(&s_install_mutex);
 
     LOG_D("IO hooks uninstalled (note: PLT entries remain patched)");
 }
@@ -1034,6 +1107,8 @@ JNIEXPORT void JNI_OnUnload(JavaVM *vm, void *reserved) {
     }
 
     /* 清理状态 */
+    pthread_mutex_lock(&s_install_mutex);
+    s_install_refcount = 0;
     s_on_native_io_event_method = NULL;
     s_jvm = NULL;
     atomic_store(&s_hooks_installed, 0);
@@ -1047,6 +1122,7 @@ JNIEXPORT void JNI_OnUnload(JavaVM *vm, void *reserved) {
         s_xhook_handle = NULL;
     }
     init_io_sessions();
+    pthread_mutex_unlock(&s_install_mutex);
 
     LOG_D("JNI_OnUnload completed");
 }

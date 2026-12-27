@@ -115,6 +115,8 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
         val issues = mutableListOf<QueryPlanIssue>()
         for (line in planLines) {
             val scanMatch = REGEX_SCAN_TABLE.find(line)
+            val tableName = scanMatch?.groupValues?.get(INDEX_TABLE_NAME_GROUP)
+                ?: REGEX_SEARCH_TABLE.find(line)?.groupValues?.get(INDEX_TABLE_NAME_GROUP)
             // Modern SQLite emits both "SCAN table" and older "SCAN TABLE table" forms.
             val scannedEntity = scanMatch?.groupValues?.get(INDEX_TABLE_NAME_GROUP)
             val isTableScan = scannedEntity != null &&
@@ -134,7 +136,7 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
                 issues.add(
                     QueryPlanIssue(
                         issueType = ISSUE_TYPE_TEMP_BTREE,
-                        tableName = scanMatch?.groupValues?.get(INDEX_TABLE_NAME_GROUP) ?: TABLE_NAME_UNKNOWN,
+                        tableName = tableName ?: TABLE_NAME_UNKNOWN,
                         detail = line,
                         severity = ApmSeverity.INFO
                     )
@@ -144,7 +146,7 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
                 issues.add(
                     QueryPlanIssue(
                         issueType = ISSUE_TYPE_AUTO_INDEX,
-                        tableName = scanMatch?.groupValues?.get(INDEX_TABLE_NAME_GROUP) ?: TABLE_NAME_UNKNOWN,
+                        tableName = tableName ?: TABLE_NAME_UNKNOWN,
                         detail = line,
                         severity = ApmSeverity.WARN
                     )
@@ -178,10 +180,15 @@ class QueryPlanAnalyzer(private val config: SqliteConfig) {
         private const val QUERY_PLAN_PREFIX = "EXPLAIN QUERY PLAN "
         /** Matches modern `SCAN table` and legacy `SCAN TABLE table` planner details. */
         private val REGEX_SCAN_TABLE = Regex("\\bSCAN(?: TABLE)? ([A-Za-z0-9_.$-]+)", RegexOption.IGNORE_CASE)
+        /** Matches modern `SEARCH table` and legacy `SEARCH TABLE table` planner details. */
+        private val REGEX_SEARCH_TABLE = Regex("\\bSEARCH(?: TABLE)? ([A-Za-z0-9_.$-]+)", RegexOption.IGNORE_CASE)
         /** 匹配 USE TEMP B-TREE 的正则。 */
         private val REGEX_TEMP_BTREE = Regex("USE TEMP B-TREE", RegexOption.IGNORE_CASE)
-        /** 匹配 AUTOINDEX 的正则。 */
-        private val REGEX_AUTOINDEX = Regex("AUTOINDEX", RegexOption.IGNORE_CASE)
+        /** 匹配 SQLite 临时自动索引（USING AUTOMATIC [PARTIAL] [COVERING] INDEX），不误报永久约束索引 sqlite_autoindex_*。 */
+        private val REGEX_AUTOINDEX = Regex(
+            "\\bAUTOMATIC\\s+(?:PARTIAL\\s+)?(?:COVERING\\s+)?INDEX\\b",
+            RegexOption.IGNORE_CASE
+        )
         /** Planner scan targets that are synthetic rows rather than application tables. */
         private val NON_TABLE_SCAN_ENTITIES = setOf("CONSTANT", "SUBQUERY")
         /** Matches SQLite synthetic constant/subquery scan rows, including numeric prefixes. */

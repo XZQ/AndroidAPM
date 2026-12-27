@@ -126,9 +126,12 @@ class ProcessEventCoordinator internal constructor(
     /** Effective directory budget, never smaller than one allowed file. */
     private val effectiveMaxDirectoryBytes = maxDirectoryBytes.coerceAtLeast(effectiveMaxFileBytes)
 
-    /** 写操作执行器，保证串行写入。 */
-    private val writeExecutor: ScheduledExecutorService =
+    /** 写操作执行器，仅非上传进程创建以保证串行写入，避免主进程空启线程。 */
+    private val writeExecutor: ScheduledExecutorService? = if (isUploaderProcess) {
+        null
+    } else {
         ApmExecutors.newSingleThreadScheduledExecutor(THREAD_NAME_WRITE)
+    }
 
     /** 扫描执行器，仅上传进程使用。 */
     private var scanExecutor: ScheduledExecutorService? = null
@@ -209,7 +212,7 @@ class ProcessEventCoordinator internal constructor(
         } else {
             // One recurring task bounds executor work independently of event rate.
             try {
-                pendingFlush = writeExecutor.scheduleWithFixedDelay(
+                pendingFlush = writeExecutor?.scheduleWithFixedDelay(
                     { flushPendingEvents() },
                     WRITE_FLUSH_DELAY_MS,
                     WRITE_FLUSH_DELAY_MS,
@@ -232,13 +235,19 @@ class ProcessEventCoordinator internal constructor(
         if (isUploaderProcess) {
             return // 上传进程直接走主通道，无需 IPC
         }
-        if (!started) {
-            return
-        }
-
         // Serialization runs later on the IPC writer, so freeze producer-owned maps now.
         val eventSnapshot = snapshotEvent(event)
-        val estimatedBytes = ApmEventSizeEstimator.estimate(eventSnapshot)
+        writeFrozenEvent(eventSnapshot, ApmEventSizeEstimator.estimate(eventSnapshot))
+    }
+
+    /**
+     * Enqueues an already-frozen child-process event with its precomputed byte estimate.
+     * Avoids a second map copy and size walk on the `ApmContext.emitLazy` path.
+     */
+    internal fun writeFrozenEvent(eventSnapshot: ApmEvent, estimatedBytes: Long) {
+        if (isUploaderProcess) {
+            return
+        }
         // Consent cleanup takes the write side only after closing the volatile admission gate.
         val producerLock = lifecycleLock.readLock()
         if (!producerLock.tryLock()) {
@@ -504,43 +513,50 @@ class ProcessEventCoordinator internal constructor(
                 return SdkDropReason.IPC_FILE_BYTE_BUDGET
             }
             val lockFile = File(ipcDir, IPC_BUDGET_LOCK_FILE)
-            RandomAccessFile(lockFile, LOCK_FILE_MODE).channel.use { channel ->
-                channel.lock().use {
-                    // Revocation sets the sticky gate before waiting on this publication lock.
-                    if (consentRevoked) {
-                        return SdkDropReason.CONSENT_REVOKED
-                    }
-                    var publishedBytes = 0L
-                    val readyFiles = ipcDir.listFiles { file ->
-                        file.name.startsWith(IPC_FILE_PREFIX) && file.name.endsWith(IPC_FILE_EXTENSION)
-                    }.orEmpty()
-                    for (file in readyFiles) {
-                        val length = file.length()
-                        if (length > effectiveMaxDirectoryBytes - publishedBytes) {
+            // JVM-local mutex prevents OverlappingFileLockException when concurrent intra-process
+            // threads (scheduled flush + critical sync handoff) lock the same budget file.
+            PROCESS_BUDGET_LOCK.lock()
+            try {
+                RandomAccessFile(lockFile, LOCK_FILE_MODE).channel.use { channel ->
+                    channel.lock().use {
+                        // Revocation sets the sticky gate before waiting on this publication lock.
+                        if (consentRevoked) {
+                            return SdkDropReason.CONSENT_REVOKED
+                        }
+                        var publishedBytes = 0L
+                        val readyFiles = ipcDir.listFiles { file ->
+                            file.name.startsWith(IPC_FILE_PREFIX) && file.name.endsWith(IPC_FILE_EXTENSION)
+                        }.orEmpty()
+                        for (file in readyFiles) {
+                            val length = file.length()
+                            if (length > effectiveMaxDirectoryBytes - publishedBytes) {
+                                return SdkDropReason.IPC_DIRECTORY_BYTE_BUDGET
+                            }
+                            publishedBytes += length
+                        }
+                        if (publishedBytes > effectiveMaxDirectoryBytes - incomingBytes) {
                             return SdkDropReason.IPC_DIRECTORY_BYTE_BUDGET
                         }
-                        publishedBytes += length
-                    }
-                    if (publishedBytes > effectiveMaxDirectoryBytes - incomingBytes) {
-                        return SdkDropReason.IPC_DIRECTORY_BYTE_BUDGET
-                    }
-                    if (!tempFile.renameTo(readyFile)) {
-                        // Never expose a partially copied ready file: copy and sync another temp,
-                        // then publish it only after its length has been verified.
-                        val fallback = File(ipcDir, "$fileStem$IPC_COPY_TEMP_SUFFIX$IPC_TEMP_EXTENSION")
-                        fallbackTempFile = fallback
-                        FileInputStream(tempFile).use { input ->
-                            FileOutputStream(fallback, false).use { output ->
-                                input.copyTo(output)
-                                output.fd.sync()
+                        if (!tempFile.renameTo(readyFile)) {
+                            // Never expose a partially copied ready file: copy and sync another temp,
+                            // then publish it only after its length has been verified.
+                            val fallback = File(ipcDir, "$fileStem$IPC_COPY_TEMP_SUFFIX$IPC_TEMP_EXTENSION")
+                            fallbackTempFile = fallback
+                            FileInputStream(tempFile).use { input ->
+                                FileOutputStream(fallback, false).use { output ->
+                                    input.copyTo(output)
+                                    output.fd.sync()
+                                }
                             }
+                            if (fallback.length() != incomingBytes || !fallback.renameTo(readyFile)) {
+                                return SdkDropReason.IPC_HANDOFF_FAILURE
+                            }
+                            tempFile.delete()
                         }
-                        if (fallback.length() != incomingBytes || !fallback.renameTo(readyFile)) {
-                            return SdkDropReason.IPC_HANDOFF_FAILURE
-                        }
-                        tempFile.delete()
                     }
                 }
+            } finally {
+                PROCESS_BUDGET_LOCK.unlock()
             }
             null
         } finally {
@@ -762,6 +778,12 @@ class ProcessEventCoordinator internal constructor(
         return java.util.Base64.getDecoder().decode(line)
     }
 
+    /** Immediately closes IPC admission/flush when consent revocation overlaps an active stop. */
+    internal fun closeForConsentRevocation() {
+        consentRevoked = true
+        started = false
+    }
+
     /**
      * 停止协调器，释放线程资源。
      */
@@ -769,17 +791,22 @@ class ProcessEventCoordinator internal constructor(
         started = false
         pendingFlush?.cancel(false)
         pendingFlush = null
-        // 关闭前提交最终 flush，避免缓冲中的事件丢失
-        runCatching { writeExecutor.execute { flushPendingEvents() } }
-        writeExecutor.shutdown()
+        // 若同意已撤回，严禁在 stop 尾声继续 flush 待发缓冲为新 .ipc 文件。
+        if (consentRevoked) {
+            dropAllPending(SdkDropReason.CONSENT_REVOKED)
+        } else {
+            // 关闭前提交最终 flush，避免缓冲中的事件丢失
+            writeExecutor?.let { executor -> runCatching { executor.execute { flushPendingEvents() } } }
+        }
+        writeExecutor?.shutdown()
         scanExecutor?.shutdown()
         try {
-            writeExecutor.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            writeExecutor?.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             scanExecutor?.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } finally {
-            writeExecutor.shutdownNow()
+            writeExecutor?.shutdownNow()
             scanExecutor?.shutdownNow()
         }
         scanExecutor = null
@@ -800,12 +827,12 @@ class ProcessEventCoordinator internal constructor(
         try {
             dropAllPending(SdkDropReason.CONSENT_REVOKED)
             // Cancel queued writes after every active producer/flush has left the read side.
-            writeExecutor.shutdownNow()
+            writeExecutor?.shutdownNow()
             scanExecutor?.shutdownNow()
-            var writersStopped = false
+            var writersStopped = writeExecutor == null
             var scannerStopped = scanExecutor == null
             try {
-                writersStopped = writeExecutor.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                writersStopped = writeExecutor?.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: true
                 scannerStopped = scanExecutor?.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS) ?: true
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -825,6 +852,9 @@ class ProcessEventCoordinator internal constructor(
     }
 
     companion object {
+        /** Process-wide mutex serializing intra-process FileChannel.lock() acquisitions. */
+        private val PROCESS_BUDGET_LOCK = ReentrantLock()
+
         /** Clears dormant ready/temp IPC files when no coordinator runtime is available. */
         internal fun clearConsentArtifacts(context: Context): IpcConsentCleanupResult {
             return clearIpcFilesForConsentRevocation(File(context.cacheDir, IPC_DIR_NAME))
@@ -834,6 +864,7 @@ class ProcessEventCoordinator internal constructor(
         private fun clearIpcFilesForConsentRevocation(ipcDirectory: File): IpcConsentCleanupResult {
             ipcDirectory.mkdirs()
             val lockFile = File(ipcDirectory, IPC_BUDGET_LOCK_FILE)
+            PROCESS_BUDGET_LOCK.lock()
             return try {
                 RandomAccessFile(lockFile, LOCK_FILE_MODE).channel.use { channel ->
                     channel.lock().use {
@@ -844,6 +875,8 @@ class ProcessEventCoordinator internal constructor(
                 // A failed coordination lock makes completeness unknowable even if fallback
                 // deletion currently observes no payload files.
                 clearIpcPayloadFiles(ipcDirectory).copy(allFilesCleared = false)
+            } finally {
+                PROCESS_BUDGET_LOCK.unlock()
             }
         }
 

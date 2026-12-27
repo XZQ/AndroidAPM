@@ -160,8 +160,8 @@ object DefaultSanitizationRules {
      * 示例：?token=abc123&user=test → ?token=***&user=test
      */
     fun urlTokenRule(): SanitizationRule = SanitizationRule { input ->
-        // 长度快拒：最短命中形式是 `auth=x`（最短参数名 + 等号 + 至少 1 个值字符）。
-        if (input.length < MIN_URL_TOKEN_INPUT_LENGTH) input else URL_TOKEN_REGEX.replace(input) { match ->
+        // 长度与等号快拒：最短命中形式是 `auth=x`，无 '=' 时跳过正则分配与扫描。
+        if (input.length < MIN_URL_TOKEN_INPUT_LENGTH || '=' !in input) input else URL_TOKEN_REGEX.replace(input) { match ->
             // 保留参数名，替换值
             val group = match.value
             val eqIndex = group.indexOf('=')
@@ -182,8 +182,8 @@ object DefaultSanitizationRules {
      * 示例：?password=secret123 → ?password=***
      */
     fun urlPasswordRule(): SanitizationRule = SanitizationRule { input ->
-        // 长度快拒：最短命中形式是 `pwd=x`。
-        if (input.length < MIN_URL_PASSWORD_INPUT_LENGTH) input else URL_PASSWORD_REGEX.replace(input) { match ->
+        // 长度与等号快拒：最短命中形式是 `pwd=x`，无 '=' 时跳过正则分配与扫描。
+        if (input.length < MIN_URL_PASSWORD_INPUT_LENGTH || '=' !in input) input else URL_PASSWORD_REGEX.replace(input) { match ->
             val group = match.value
             val eqIndex = group.indexOf('=')
             if (eqIndex >= 0) {
@@ -208,7 +208,7 @@ object DefaultSanitizationRules {
      * encryption_key、client_key）。裸 `key=` 及其非密钥后缀（monkey/hotkey 等）不匹配。
      */
     private const val URL_TOKEN_PATTERN =
-        """(?i)(?:token|session[_-]?id?|api[_-]?key|secret|access[_-]?token|auth|credential|(?:secret|private|access|app|sign|encryption|client)[_-]?key)=[^&\s#]+"""
+        """(?i)(?:token|session(?:[_-]?id)?|api[_-]?key|secret|access[_-]?token|auth|credential|(?:secret|private|access|app|sign|encryption|client)[_-]?key)=[^&\s#]+"""
 
     /** URL 密码参数名模式。 */
     private const val URL_PASSWORD_PATTERN = """(?i)(?:password|passwd|pwd)=[^&\s#]+"""

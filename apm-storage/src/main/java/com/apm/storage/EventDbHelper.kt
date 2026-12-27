@@ -42,8 +42,8 @@ class EventDbHelper(
      * 数据库升级。
      * Version 2 durable rows are migrated additively so pending telemetry is
      * never discarded when event identity and claim ownership are introduced.
-     * Version 4 only adds the claim-order index; rows and existing columns are
-     * untouched.
+     * Version 4 adds the claim-order index; version 5 drops the unused lease-expiry
+     * index without modifying any rows.
      */
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < DATABASE_VERSION_OUTBOX) {
@@ -63,17 +63,21 @@ class EventDbHelper(
             createIndexes(db)
         }
         if (oldVersion < DATABASE_VERSION_CLAIM_ORDER && newVersion >= DATABASE_VERSION_CLAIM_ORDER) {
-            // 纯加性索引升级：v2 直升 v4 时上面的 createIndexes 已用 IF NOT EXISTS
-            // 创建过全部索引，这里对 v3 升 v4 的安装单独补建 claim 排序索引。
+            // 纯加性索引升级：v2 直升 v5 时上面的 createIndexes 已用 IF NOT EXISTS
+            // 创建过全部索引，这里对 v3 升级的安装单独补建 claim 排序索引。
             db.execSQL(SQL_CREATE_CLAIM_ORDER_INDEX)
+        }
+        if (oldVersion < DATABASE_VERSION_DROP_UNUSED_INDEX && newVersion >= DATABASE_VERSION_DROP_UNUSED_INDEX) {
+            // claimPending 的 (lease_owner IS NULL OR lease_expires_at <= ?) 条件无法使用
+            // idx_lease_expiry_priority_ts，移除该冗余索引可消除每次写入/租约更新的额外写放大。
+            db.execSQL(SQL_DROP_AVAILABILITY_INDEX)
         }
     }
 
-    /** Creates all indexes required by upload ordering and lease lookup. */
+    /** Creates all indexes required by upload ordering, deduplication, and eviction. */
     private fun createIndexes(db: SQLiteDatabase) {
         db.execSQL(SQL_CREATE_PRIORITY_INDEX)
         db.execSQL(SQL_CREATE_EVENT_ID_INDEX)
-        db.execSQL(SQL_CREATE_AVAILABILITY_INDEX)
         db.execSQL(SQL_CREATE_CLAIM_ORDER_INDEX)
     }
 
@@ -83,7 +87,7 @@ class EventDbHelper(
         private const val DATABASE_NAME = "apm_events.db"
 
         /** 数据库版本。 */
-        private const val DATABASE_VERSION = 4
+        private const val DATABASE_VERSION = 5
 
         /** First schema version that contains the durable payload column. */
         private const val DATABASE_VERSION_OUTBOX = 2
@@ -93,6 +97,9 @@ class EventDbHelper(
 
         /** First schema version with the dedicated claim/read ordering index. */
         private const val DATABASE_VERSION_CLAIM_ORDER = 4
+
+        /** First schema version that removes the unused lease-expiry composite index. */
+        private const val DATABASE_VERSION_DROP_UNUSED_INDEX = 5
 
         /** 创建 events 表。 */
         private const val SQL_CREATE_TABLE = """
@@ -124,11 +131,9 @@ class EventDbHelper(
             ON events(event_id)
         """
 
-        /** Accelerates available-row scans performed by upload workers. */
-        private const val SQL_CREATE_AVAILABILITY_INDEX = """
-            CREATE INDEX IF NOT EXISTS idx_lease_expiry_priority_ts
-            ON events(lease_expires_at, priority DESC, timestamp ASC)
-        """
+        /** Drops the unused version-3 availability index during the version 5 migration. */
+        private const val SQL_DROP_AVAILABILITY_INDEX =
+            "DROP INDEX IF EXISTS idx_lease_expiry_priority_ts"
 
         /**
          * Claim/readPending 的精确排序索引。

@@ -125,9 +125,9 @@ class ApmContext internal constructor(
         eventFactory: () -> ApmEvent
     ) {
         if (processCoordinator != null && !isUploaderProcess) {
-            // IPC 写文件需要完整事件，立即构建并记入子进程发射计数
+            // IPC 写文件需要完整事件，立即构建并复用外层预算估算，避免二次冻结与遍历。
             selfMonitor?.recordEmit()
-            processCoordinator.writeEvent(bindOccurrence(eventFactory()))
+            processCoordinator.writeFrozenEvent(bindOccurrence(eventFactory()), estimatedBytes)
         } else {
             dispatcher.dispatchLazy(priority, sourceModule, estimatedBytes) {
                 bindOccurrence(eventFactory())

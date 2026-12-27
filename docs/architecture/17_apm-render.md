@@ -1,18 +1,18 @@
 # apm-render 模块
 
-> 同步日期：2026-07-11｜模块名：`render`
+> 同步日期：2026-12-27｜模块名：`render`
 
 ## 目的与入口
 
-`RenderModule` 实现 ActivityLifecycleCallbacks，在 Activity created 后通过 decorView post 遍历 View 树，统计总 View 数和最大层级深度。
+`RenderModule` 实现 ActivityLifecycleCallbacks，在 Activity created 后通过主线程 Handler 延迟 1000ms 遍历 `peekDecorView()` 树，统计总 View 数和最大层级深度。
 
 ## 已实现检测
 
-- view count > 300 -> `view_count_spike`
-- max depth > 10 -> `deep_hierarchy`
+- view count >= 300 -> `view_count_spike`（携带 `timestamp` Unix epoch）
+- max depth >= 10 -> `deep_hierarchy`（携带 `timestamp` Unix epoch）
 - 带 Activity scene、count/depth；公共层级/帧指标不提供业务调用栈
 - Activity visible 期间挂载 API 24+ `Window.OnFrameMetricsAvailableListener`
-- 每 60 帧输出 count/slow/average/max/platform dropped callback；默认 slow frame 32ms
+- 每 60 帧输出 count/slow/average/max/platform dropped callback -> `frame_metrics`；默认 slow frame 32ms
 
 遍历递归访问 `ViewGroup` children，结果封装为 `RenderStats`。
 

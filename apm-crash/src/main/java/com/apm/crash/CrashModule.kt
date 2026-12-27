@@ -73,6 +73,10 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
     /** 原始的 UncaughtExceptionHandler，崩溃上报后委托给它。 */
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
 
+    /** 当前模块是否处于运行态；防止重复 onStart 自包装 handler 及停用后仍经遗留 handler 上报。 */
+    @Volatile
+    private var started = false
+
     /** APM 上下文引用。 */
     private var apmContext: ApmContext? = null
 
@@ -86,9 +90,13 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
      */
     @Synchronized
     override fun onStart() {
+        if (started) {
+            return
+        }
         if (!config.enableJavaCrash && !config.enableNativeCrash && !config.collectExitInfo) {
             return
         }
+        started = true
 
         // 启用 Java 崩溃链路：替换默认未捕获异常处理器。
         if (config.enableJavaCrash) {
@@ -108,6 +116,7 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
             // 启动退出原因采集：读取系统记录的上一进程退出原因（API 30+）
             startExitReasonCollection()
         } catch (error: Exception) {
+            started = false
             // 启动失败时就地恢复已安装的全局 handler，不依赖 core 的失败清理时序；
             // 否则它会携带旧上下文滞留整个进程生命周期。onStop 的恢复有 is CrashHandler 守卫，
             // 因此 core 随后调用 onStop 不会二次覆盖宿主 handler。
@@ -174,6 +183,9 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
                         } else event
                         // A slow old collector must never emit into a newly initialized runtime.
                         context.emitHistorical(historical)
+                        true
+                    } else {
+                        false
                     }
                 }
             }
@@ -192,6 +204,7 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
     /** 恢复原始 handler。 */
     @Synchronized
     override fun onStop() {
+        started = false
         exitSession.incrementAndGet()
         exitCollectorThread?.interrupt()
         exitCollectorThread = null
@@ -207,6 +220,7 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
         if (config.enableJavaCrash && Thread.getDefaultUncaughtExceptionHandler() is CrashHandler) {
             Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         }
+        previousHandler = null
         if (config.enableNativeCrash) {
             NativeCrashMonitor.destroy()
         }
@@ -219,6 +233,11 @@ class CrashModule(private val config: CrashConfig = CrashConfig()) : ApmModule {
     private inner class CrashHandler(private val delegate: Thread.UncaughtExceptionHandler?) : Thread.UncaughtExceptionHandler {
 
         override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            // 若第三方 SDK 覆盖在顶层导致 onStop 无法摘除本 handler，停用后直接委托不再上报。
+            if (!started) {
+                delegate?.uncaughtException(thread, throwable)
+                return
+            }
             executeCriticalCrashHandoff(
                 criticalHandoff = {
                     // 将堆栈转为字符串并截断

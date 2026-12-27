@@ -85,7 +85,7 @@ def run_step(label: str, command: Sequence[str]) -> None:
 
 def gradle_wrapper() -> str:
     """Return the checked-in Gradle wrapper executable for the current platform."""
-    return "gradlew.bat" if os.name == "nt" else "./gradlew"
+    return str(REPOSITORY_ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
 
 
 def main() -> int:
@@ -94,12 +94,28 @@ def main() -> int:
         require_supported_java()
         wrapper = gradle_wrapper()
         run_step(
-            "root public API compatibility",
-            [wrapper, "apiCheck", "--no-daemon"],
+            "root public API compatibility and forced Android/model unit tests",
+            [
+                wrapper,
+                "apiCheck",
+                "testDebugUnitTest",
+                "--rerun",
+                ":apm-model:test",
+                "--rerun",
+                "--no-daemon",
+            ],
         )
         run_step(
-            "included Gradle plugin public API compatibility",
-            [wrapper, "-p", "apm-plugin", "apiCheck", "--no-daemon"],
+            "included Gradle plugin public API compatibility and forced unit tests",
+            [
+                wrapper,
+                "-p",
+                "apm-plugin",
+                "apiCheck",
+                "test",
+                "--rerun",
+                "--no-daemon",
+            ],
         )
         run_step(
             "API baseline integrity",
@@ -119,7 +135,7 @@ def main() -> int:
                 "-s",
                 "tools",
                 "-p",
-                "test_verify_release_candidate.py",
+                "test_*.py",
             ],
         )
         run_step(
@@ -144,27 +160,6 @@ def main() -> int:
                 "apm-benchmark/tests",
                 "-p",
                 "test_*.py",
-            ],
-        )
-        run_step(
-            "root Android and model tests",
-            [
-                wrapper,
-                "testDebugUnitTest",
-                ":apm-model:test",
-                "--rerun-tasks",
-                "--no-daemon",
-            ],
-        )
-        run_step(
-            "included Gradle plugin tests",
-            [
-                wrapper,
-                "-p",
-                "apm-plugin",
-                "test",
-                "--rerun-tasks",
-                "--no-daemon",
             ],
         )
         run_step(

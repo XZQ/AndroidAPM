@@ -1,6 +1,6 @@
 # apm-network 模块
 
-> 同步日期：2026-12-24｜模块名：`network`
+> 同步日期：2026-12-27｜模块名：`network`
 
 ## 目的与接入
 
@@ -47,7 +47,7 @@ OkHttp 的中间 `connectFailed` 仅表示一次 route attempt 失败，最终 `
 - DNS/TCP/TLS/request headers/request body/response headers/response body
 - success/error/slow request
 - 固定窗口聚合：进程生命周期内的累计总数、成功数、失败数、平均耗时和最大耗时。计数器不随窗口重置，聚合事件是快照而不是区间增量，消费方不能把相邻两次 `network_aggregate` 相加
-- `network_phase` 仅在 `totalMs >= slowThresholdMs` 或调用失败时发出；其 URL 固定截断为 500 字符（独立于 `maxPayloadSize`），`tcpMs` 为 connectStart→connectEnd，内含 TLS 握手时间
+- `network_phase` 仅在 `totalMs >= slowThresholdMs` 或调用失败时发出；`ApmEventListener.factory(module)` 默认复用 `module` 配置的 `slowThresholdMs` 并跨请求共享单个线程安全监听器实例（显式传入自定义 `slowThresholdMs` 时以 listener 阈值为准，不再被模块默认阈值二次否决）；其 URL 固定截断为 500 字符（独立于 `maxPayloadSize`），`tcpMs` 为 connectStart→connectEnd，内含 TLS 握手时间
 - 手动 `onRequestComplete` 与拦截器路径的负耗时/负长度按 0 计：时钟回拨或未知长度（`contentLength()` 为 -1 的 chunked/streaming body）不会污染累计值
 
 事件：`network_request`, `network_error`, `network_aggregate`, `network_phase`。

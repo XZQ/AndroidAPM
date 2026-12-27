@@ -61,6 +61,7 @@ object ApmTrace {
      */
     inline fun <T> traced(name: String, block: (ApmSpan) -> T): T {
         val span = startSpan(name)
+        var fatalError = false
         try {
             return block(span)
         } catch (e: Exception) {
@@ -68,8 +69,14 @@ object ApmTrace {
             // public inline 函数不能引用私有常量，而为此新增公开常量会改变 ABI，故保留字面量
             span.setError(e.message ?: "Unknown error")
             throw e
+        } catch (t: Throwable) {
+            // 致命 VM Error（如 OutOfMemoryError）不触发遥测分配，原样向上传播。
+            fatalError = true
+            throw t
         } finally {
-            span.end()
+            if (!fatalError) {
+                span.end()
+            }
         }
     }
 }

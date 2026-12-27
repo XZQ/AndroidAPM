@@ -224,8 +224,9 @@ class ApmSQLiteDatabase(
                     databaseName = databaseName
                 )
             } else {
+                // Delegate truncation to SqliteModule so SqliteConfig.maxSqlLength is honored uniformly.
                 module.onSqlExecuted(
-                    sql = sql.take(MAX_SQL_LENGTH),
+                    sql = sql,
                     durationMs = durationMs,
                     affectedRows = affectedRows,
                     databaseName = databaseName
@@ -243,9 +244,6 @@ class ApmSQLiteDatabase(
 
         /** 单行操作的影响行数。 */
         private const val SINGLE_ROW = 1
-
-        /** 上报 SQL 的最大长度。 */
-        private const val MAX_SQL_LENGTH = 500
     }
 }
 
@@ -255,8 +253,8 @@ class ApmSQLiteDatabase(
  */
 private class FirstAccessReportingCursor(
     cursor: Cursor,
-    /** Callback receiving the first result-access duration in milliseconds. */
-    private val onFirstAccess: (Long) -> Unit
+    /** Callback receiving the first result-access duration in milliseconds; cleared after firing to avoid pinning DB/args. */
+    private var onFirstAccess: ((Long) -> Unit)?
 ) : CursorWrapper(cursor) {
     /** Whether one access duration has already been reported. */
     private var reported = false
@@ -271,8 +269,10 @@ private class FirstAccessReportingCursor(
             return block()
         } finally {
             reported = true
+            val callback = onFirstAccess
+            onFirstAccess = null
             try {
-                onFirstAccess(ApmClock.elapsedMillisSince(startMs))
+                callback?.invoke(ApmClock.elapsedMillisSince(startMs))
             } catch (error: RuntimeException) {
                 // Monitoring must never change Cursor semantics for the host application.
                 Apm.recordInternalError(ERROR_TAG_CURSOR_REPORT, error)

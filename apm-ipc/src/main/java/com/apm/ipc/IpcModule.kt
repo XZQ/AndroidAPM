@@ -39,9 +39,9 @@ class IpcModule(private val config: IpcConfig = IpcConfig()) : ApmModule {
     @Volatile
     private var started = false
 
-    /** Optional fixed-size call accumulator. */
-    private val aggregator = if (config.enableBinderAggregation) {
-        BinderCallAggregator(config.aggregationWindowSize.coerceAtLeast(1))
+    /** Optional fixed-size call accumulator; non-positive window size disables aggregation like NetworkModule. */
+    private val aggregator = if (config.enableBinderAggregation && config.aggregationWindowSize > 0) {
+        BinderCallAggregator(config.aggregationWindowSize)
     } else {
         null
     }
@@ -101,22 +101,24 @@ class IpcModule(private val config: IpcConfig = IpcConfig()) : ApmModule {
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.IPC)
 
-        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+        val effectiveDurationMs = durationMs.coerceAtLeast(0L)
+        val mainLooper = Looper.getMainLooper()
+        val isMainThread = mainLooper != null && Looper.myLooper() === mainLooper
         val threshold = if (isMainThread) config.mainThreadBinderThresholdMs else config.binderThresholdMs
 
-        val aggregation = aggregator?.record(durationMs, durationMs >= threshold)
+        val aggregation = aggregator?.record(effectiveDurationMs, effectiveDurationMs >= threshold)
         if (aggregation != null) {
             reportAggregation(aggregation)
         }
 
-        if (durationMs < threshold) {
+        if (effectiveDurationMs < threshold) {
             return
         }
 
         val fields = mutableMapOf<String, Any?>(
             FIELD_INTERFACE to interfaceName,
             FIELD_METHOD to methodName,
-            FIELD_DURATION_MS to durationMs,
+            FIELD_DURATION_MS to effectiveDurationMs,
             FIELD_IS_MAIN_THREAD to isMainThread,
             FIELD_THRESHOLD to threshold
         )

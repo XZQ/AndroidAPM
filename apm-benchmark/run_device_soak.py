@@ -556,10 +556,15 @@ def _run_segment(
     deadline = started + duration_seconds
     while True:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= 0 and len(samples) >= 2:
             break
-        time.sleep(min(float(sample_interval_seconds), remaining))
+        if remaining > 0:
+            time.sleep(min(float(sample_interval_seconds), remaining))
         samples.append(_sample(adb, package, uid, started))
+    if len(samples) < 2 or samples[-1].elapsed_seconds <= samples[0].elapsed_seconds:
+        raise DeviceSoakRunError(
+            f"Segment {label} failed to capture at least two samples with positive elapsed duration"
+        )
     probe = _read_probe_result(adb, package, run_id)
     adb.shell("am", "force-stop", package)
     return {

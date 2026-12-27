@@ -130,6 +130,28 @@ class NetworkModuleBehaviorTest {
         assertEquals(ApmSeverity.WARN, sink.reports.last().severity)
     }
 
+    /** EventListener.factory reuses one thread-safe listener, inherits config slowThresholdMs, and honors overrides. */
+    @Test
+    fun `event listener factory shares instance and honors single threshold`() {
+        val sink = RecordingNetworkSink()
+        val module = NetworkModule(NetworkConfig(slowThresholdMs = 5_000L), sink)
+        module.onStart()
+
+        val client = okhttp3.OkHttpClient()
+        val callA = client.newCall(okhttp3.Request.Builder().url("https://example.test/a").build())
+        val callB = client.newCall(okhttp3.Request.Builder().url("https://example.test/b").build())
+        // Default factory reuses a single listener instance across calls.
+        val defaultFactory = ApmEventListener.factory(module)
+        assertTrue(defaultFactory.create(callA) === defaultFactory.create(callB))
+
+        // Explicit listener threshold (0ms) must not be silently overridden by module's 5000ms config.
+        val lowThresholdListener = ApmEventListener.factory(module, slowThresholdMs = 0L, reportSummary = false)
+            .create(callA)
+        lowThresholdListener.callStart(callA)
+        lowThresholdListener.callEnd(callA)
+        assertEquals(listOf("network_phase"), sink.reports.map { it.name })
+    }
+
     /** Request and phase payload strings are bounded by the configured maximum. */
     @Test
     fun `payload strings are truncated`() {

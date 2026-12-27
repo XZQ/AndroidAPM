@@ -21,7 +21,7 @@ internal class MonitoringWebChromeClient(
     /** Monitoring callback target. */
     private val module: WebviewModule,
     /** Host-owned client whose behavior must be preserved. */
-    private val delegate: WebChromeClient
+    internal val delegate: WebChromeClient
 ) : WebChromeClient() {
     /** Records JavaScript console errors and preserves the host decision. */
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {

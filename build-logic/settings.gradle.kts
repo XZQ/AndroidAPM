@@ -9,6 +9,7 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     // convention plugin 编译期依赖（AGP/KGP）的解析仓库
     repositories {
         google()

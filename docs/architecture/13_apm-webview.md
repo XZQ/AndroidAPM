@@ -1,6 +1,6 @@
 # apm-webview 模块
 
-> 同步日期：2026-11-15｜模块名：`webview`
+> 同步日期：2026-12-27｜模块名：`webview`
 
 ## 目的与接入
 
@@ -23,7 +23,7 @@ Android 没有进程级 WebView 注册表。`WebviewModule` 对宿主明确指�
 
 ## ResourceWaterfall
 
-`getResourceWaterfall()` 返回资源记录器：支持 page isolation、重复 URL、并发资源、慢资源事件、关键路径和 waterfall 汇总（资源后缀识别会先剥离 `?query` 与 `#fragment`）。模块持有的 recorder 与 JS Bridge/Console 一致尊重总开关——仅当 `enableWebviewMonitor` 与 `enableResourceWaterfall` 同时开启才创建，禁用总开关时返回 `null`，不留下仍会发事件的活跃 recorder（独立使用请走 `ResourceWaterfall` 公开构造器）。wrapper 在 `shouldInterceptRequest` 记录开始；公共 API 无法获得普通网络资源的精确完成回调，因此页面完成作为保守上界。`maxTrackedResources=200` 是全部页面共享的准入上限，计时与记录在同一短锁内创建；重复 URL 按 FIFO 完成，页面结束清除其全部记录，停止永久关闭旧 recorder。
+`getResourceWaterfall()` 返回资源记录器：支持 page isolation、重复 URL、并发资源、慢资源事件（含可用 `httpStatus` 与按忽略大小写解析 `Content-Length` 得到的 `sizeBytes`）、关键路径和 waterfall 汇总（含已观测 `totalSizeBytes`，资源后缀识别会先剥离 `?query` 与 `#fragment`）。模块持有的 recorder 与 JS Bridge/Console 一致尊重总开关——仅当 `enableWebviewMonitor` 与 `enableResourceWaterfall` 同时开启才创建，禁用总开关时返回 `null`，不留下仍会发事件的活跃 recorder（独立使用请走 `ResourceWaterfall` 公开构造器）。wrapper 在 `shouldInterceptRequest` 记录开始；公共 API 无法获得普通网络资源的精确完成回调，因此页面完成作为保守上界。`maxTrackedResources=200` 是全部页面共享的准入上限，计时与记录在同一短锁内创建；重复 URL 按 FIFO 完成，页面结束清除其全部记录，停止永久关闭旧 recorder。
 
 事件：`slow_page_load`, `slow_js_execution`, `white_screen`, `slow_js_bridge`, `js_console_error`, `slow_resource`, `resource_waterfall`。
 

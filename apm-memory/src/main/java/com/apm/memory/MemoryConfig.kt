@@ -42,7 +42,14 @@ data class MemoryConfig(
     val enableOomMonitor: Boolean = true,
     /** 是否开启 hprof dump。 */
     val enableHprofDump: Boolean = false,
-    /** 是否启用 fork 子进程 dump；默认关闭，需业务确认设备兼容性后显式开启。 */
+    /**
+     * 是否启用 fork 子进程 dump；默认关闭。
+     * 因不依赖私有 ART 符号无法安全挂起 VM，native 层现已 fail-closed 并自动回退直接 dump；
+     * 计划在 0.3.0 移除此开关。
+     */
+    @Deprecated(
+        message = "Fork-based hprof dump fails closed to direct Debug.dumpHprofData because safe ART VM suspension requires private symbols; scheduled for removal in 0.3.0."
+    )
     val enableForkHprofDump: Boolean = false,
     /** dump 冷却时间（毫秒），防止频繁 dump。 */
     val dumpCooldownMs: Long = DEFAULT_DUMP_COOLDOWN_MS,

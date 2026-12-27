@@ -71,6 +71,22 @@ data class SdkHealthReport(
         internal set
 
     /**
+     * Returns a copy with updated diagnostic deltas while preserving [outboxQueueSize].
+     *
+     * Kotlin's generated data-class `copy()` omits class-body properties, which would otherwise
+     * wipe outbox depth to null on every live periodic `sdk_health` report.
+     */
+    internal fun withDiagnosticDeltas(
+        droppedCount: Long,
+        writeFailureCount: Long
+    ): SdkHealthReport = copy(
+        diagnosticDroppedCount = droppedCount,
+        diagnosticWriteFailureCount = writeFailureCount
+    ).also { copied ->
+        copied.outboxQueueSize = outboxQueueSize
+    }
+
+    /**
      * 计算周期丢弃率：dropCount / emitCount，emitCount 为 0 时返回 0。
      *
      * 注意：该比值可能大于 1.0。dropCount 统计本周期全部损失，包括没有对应本期 emit 的

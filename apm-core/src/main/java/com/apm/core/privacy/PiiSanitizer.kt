@@ -175,6 +175,16 @@ class PiiSanitizer(
         // 对 scene 执行脱敏
         val sanitizedScene = event.scene?.let { applyRules(it) }
 
+        // Already-frozen clean events need zero copy or occurrence cloning on the hot path.
+        if (shareUnchangedMaps &&
+            sanitizedFields === event.fields &&
+            sanitizedContext === event.globalContext &&
+            sanitizedExtras === event.extras &&
+            sanitizedScene === event.scene
+        ) {
+            return event
+        }
+
         val sanitized = event.copy(
             fields = sanitizedFields,
             globalContext = sanitizedContext,

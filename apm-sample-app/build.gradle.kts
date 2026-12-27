@@ -3,6 +3,16 @@ plugins {
     id("com.apm.slow-method")
 }
 
+apmSlowMethod {
+    // Exclude the A/B device-soak control bootstrap and driver so zero-SDK control runs never
+    // load ApmSlowMethodTracer; interactive slow-method dogfooding remains instrumented via
+    // SampleSlowMethodWorkload and LeakActivity.
+    excludePackages = excludePackages + listOf(
+        "com.apm.sample.SampleApplication",
+        "com.apm.sample.MainActivity"
+    )
+}
+
 java {
     // Gradle 可由兼容的新 JDK 启动，应用编译仍固定使用 Java 21 toolchain。
     toolchain {

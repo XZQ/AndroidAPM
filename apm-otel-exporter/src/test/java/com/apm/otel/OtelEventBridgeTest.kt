@@ -128,4 +128,26 @@ class OtelEventBridgeTest {
         // 排序后仅前 32 个字段进入日志体；key40 超出上限不应出现。
         assertTrue(!body.contains("key40="))
     }
+
+    /** LogRecord 必须与 Span/Metric 一致包含 collectorEndpoint 与 globalContext 属性。 */
+    @Test
+    fun logData_includesCollectorEndpointAndGlobalContext() {
+        val endpoint = "https://otel.example.test:4318"
+        val bridge = OtelEventBridge(OtelConfig(enabled = true, endpoint = endpoint, exportLogs = true))
+        val event = ApmEvent(
+            module = "memory",
+            name = "hprof_dump",
+            kind = ApmEventKind.FILE,
+            severity = ApmSeverity.INFO,
+            globalContext = mapOf("tenant" to "prod", "region" to "us")
+        )
+
+        val result = bridge.export(event)
+        val log = result.log!!
+        assertEquals(endpoint, log["collectorEndpoint"])
+        @Suppress("UNCHECKED_CAST")
+        val attributes = log["attributes"] as Map<String, Any>
+        assertEquals("prod", attributes["context.tenant"])
+        assertEquals("us", attributes["context.region"])
+    }
 }

@@ -15,6 +15,7 @@ import com.apm.core.ApmModule
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /**
@@ -66,13 +67,17 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
     /** 注销回调。 */
     @Synchronized
     override fun onStop() {
-        if (!monitoring) {
-            return
-        }
-        monitoring = false
-        val activities = synchronized(frameListeners) { frameListeners.keys.toList() }
-        for (activity in activities) {
-            detachFrameMetrics(activity)
+        val entriesToDetach: List<Pair<Activity, Window.OnFrameMetricsAvailableListener>> =
+            synchronized(frameListeners) {
+                if (!monitoring) {
+                    return
+                }
+                monitoring = false
+                frameListeners.entries.map { (activity, listener) -> activity to listener }
+                    .also { frameListeners.clear() }
+            }
+        for ((activity, listener) in entriesToDetach) {
+            removeFrameMetricsListenerSafely(activity, listener)
         }
         mainHandler.removeCallbacksAndMessages(null)
         apmContext?.application?.unregisterActivityLifecycleCallbacks(this)
@@ -80,14 +85,16 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
 
     /**
      * Activity 创建后，延迟检测 View 树。
-     * 延迟是为了等布局完成。
+     * 延迟是为了等布局完成；使用弱引用避免延迟期间钉住已销毁 Activity。
      */
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (!monitoring) {
             return
         }
+        val activityRef = WeakReference(activity)
         mainHandler.postDelayed({
-            inspectViewTree(activity)
+            val target = activityRef.get() ?: return@postDelayed
+            inspectViewTree(target)
         }, INSPECT_DELAY_MS)
     }
 
@@ -106,26 +113,34 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
 
     /**
      * 检测 Activity 的 View 树。
-     * 遍历 DecorView，统计 View 数量和最大深度。
+     * 遍历已创建的 DecorView，统计 View 数量和最大深度，并隔离宿主主线程异常。
      */
     private fun inspectViewTree(activity: Activity) {
-        val rootView = activity.window?.decorView ?: return
-        val result = traverseViewTree(rootView, depth = 0)
-
-        val stats = RenderStats(
-            viewCount = result.viewCount,
-            maxDepth = result.maxDepth,
-            activityName = activity.javaClass.simpleName
-        )
-
-        // View 数量过多
-        if (stats.viewCount >= config.viewCountThreshold) {
-            reportViewCountSpike(stats)
+        if (!monitoring || activity.isDestroyed || activity.isFinishing) {
+            return
         }
+        try {
+            // 使用 peekDecorView() 避免在 NoDisplay 或正在销毁的 Activity 上强行触发 DecorView 创建。
+            val rootView = activity.window?.peekDecorView() ?: return
+            val result = traverseViewTree(rootView, depth = 0)
 
-        // 层级过深
-        if (stats.maxDepth >= config.viewDepthThreshold) {
-            reportDeepHierarchy(stats)
+            val stats = RenderStats(
+                viewCount = result.viewCount,
+                maxDepth = result.maxDepth,
+                activityName = activity.javaClass.simpleName
+            )
+
+            // View 数量过多
+            if (stats.viewCount >= config.viewCountThreshold) {
+                reportViewCountSpike(stats)
+            }
+
+            // 层级过深
+            if (stats.maxDepth >= config.viewDepthThreshold) {
+                reportDeepHierarchy(stats)
+            }
+        } catch (error: Exception) {
+            Apm.recordInternalError(ERROR_VIEW_TREE_INSPECT, error)
         }
     }
 
@@ -154,7 +169,8 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                accumulateViewTree(view.getChildAt(i), depth + 1, accumulator)
+                val child = view.getChildAt(i) ?: continue
+                accumulateViewTree(child, depth + 1, accumulator)
             }
         }
     }
@@ -169,7 +185,8 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
             fields = mapOf(
                 FIELD_VIEW_COUNT to stats.viewCount,
                 FIELD_ACTIVITY to stats.activityName,
-                FIELD_THRESHOLD to config.viewCountThreshold
+                FIELD_THRESHOLD to config.viewCountThreshold,
+                FIELD_TIMESTAMP to stats.timestamp
             )
         )
     }
@@ -185,7 +202,8 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
                 FIELD_MAX_DEPTH to stats.maxDepth,
                 FIELD_VIEW_COUNT to stats.viewCount,
                 FIELD_ACTIVITY to stats.activityName,
-                FIELD_THRESHOLD to config.viewDepthThreshold
+                FIELD_THRESHOLD to config.viewDepthThreshold,
+                FIELD_TIMESTAMP to stats.timestamp
             )
         )
     }
@@ -193,7 +211,8 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
     /** Attaches one listener without duplicating callbacks across repeated starts. */
     private fun attachFrameMetrics(activity: Activity) {
         synchronized(frameListeners) {
-            if (frameListeners.containsKey(activity)) {
+            // Recheck monitoring under frameListeners lock so background onStop() cannot miss a concurrent attach.
+            if (!monitoring || frameListeners.containsKey(activity)) {
                 return
             }
             val accumulator = FrameMetricsAccumulator(
@@ -201,12 +220,17 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
                 slowFrameThresholdNanos = slowFrameThresholdNanos()
             )
             val activityName = activity.javaClass.simpleName
+            // Capture WeakReference so the WeakHashMap value never forms a strong reference cycle back to Activity.
+            val activityRef = WeakReference(activity)
             val listener = object : Window.OnFrameMetricsAvailableListener {
                 override fun onFrameMetricsAvailable(
                     window: Window,
                     metrics: FrameMetrics,
                     droppedSinceLast: Int
                 ) {
+                    if (!monitoring) {
+                        return
+                    }
                     try {
                         val totalDurationNanos = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
                         val snapshot = accumulator.record(totalDurationNanos, droppedSinceLast)
@@ -216,7 +240,7 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
                     } catch (error: Exception) {
                         // OEM 实现抛异常时摘除该监听器，避免主线程逐帧异常风暴；
                         // 与 FPS 模块 readFrameMetric 的会话级一次性记录契约一致。
-                        detachFrameMetrics(activity)
+                        activityRef.get()?.let(::detachFrameMetrics)
                         if (!frameMetricsReadErrorRecorded) {
                             frameMetricsReadErrorRecorded = true
                             Apm.recordInternalError(ERROR_FRAME_METRICS_READ, error)
@@ -240,6 +264,14 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
     /** Removes one previously attached frame listener. */
     private fun detachFrameMetrics(activity: Activity) {
         val listener = synchronized(frameListeners) { frameListeners.remove(activity) } ?: return
+        removeFrameMetricsListenerSafely(activity, listener)
+    }
+
+    /** Isolates OEM Window listener-removal errors during detach or shutdown. */
+    private fun removeFrameMetricsListenerSafely(
+        activity: Activity,
+        listener: Window.OnFrameMetricsAvailableListener
+    ) {
         try {
             activity.window.removeOnFrameMetricsAvailableListener(listener)
         } catch (error: RuntimeException) {
@@ -269,7 +301,7 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
                     (snapshot.totalDurationNanos.toDouble() / snapshot.frameCount / NANOS_PER_MILLISECOND),
                 FIELD_MAX_FRAME_MS to snapshot.maxDurationNanos.toDouble() / NANOS_PER_MILLISECOND,
                 FIELD_DROPPED_FRAMES to snapshot.droppedFrames,
-                FIELD_THRESHOLD to config.slowFrameThresholdMs
+                FIELD_THRESHOLD to config.slowFrameThresholdMs.coerceAtLeast(1L)
             )
         )
     }
@@ -310,6 +342,8 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
         private const val FIELD_ACTIVITY = "activity"
         /** 字段：阈值。 */
         private const val FIELD_THRESHOLD = "threshold"
+        /** 字段：渲染视图采样时间戳（Unix epoch 毫秒）。 */
+        private const val FIELD_TIMESTAMP = "timestamp"
         /** Field: number of frames in one metrics window. */
         private const val FIELD_FRAME_COUNT = "frameCount"
         /** Field: slow frames in one metrics window. */
@@ -332,5 +366,7 @@ class RenderModule(private val config: RenderConfig = RenderConfig()) : ApmModul
         private const val ERROR_FRAME_METRICS_DETACH = "render_frame_metrics_detach"
         /** 自监控 tag：OEM FrameMetrics 指标读取失败。 */
         private const val ERROR_FRAME_METRICS_READ = "render_frame_metrics_read"
+        /** 自监控 tag：View 树遍历异常隔离。 */
+        private const val ERROR_VIEW_TREE_INSPECT = "render_view_tree_inspect"
     }
 }

@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.lang.ref.PhantomReference
 import java.lang.ref.ReferenceQueue
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
@@ -40,9 +41,11 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class NativeIoHook(private val config: IoConfig) {
 
-    /** 活跃的 IO 会话：System.identityHashCode → IoSession。 */
-    @Suppress("DEPRECATION")
-    private val activeSessions = ConcurrentHashMap<Int, IoSession>()
+    /** Guards O(1) FIFO eviction of tracked Java proxy session IDs when leak cleanup is disabled. */
+    private val sessionOrderLock = Any()
+
+    /** Bounded FIFO queue of tracked Java proxy session IDs, replacing the write-only IoSession map. */
+    private val activeSessionIds = ArrayDeque<Int>()
 
     /** 文件读取计数器：path → 读取次数。 */
     private val readFileCounts = ConcurrentHashMap<String, Int>()
@@ -118,15 +121,30 @@ class NativeIoHook(private val config: IoConfig) {
     /** 零拷贝建议已触发的路径集合（避免重复上报）。 */
     private val zeroCopyReported = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    /** 当前运行会话的存活标记；destroy() 置 false 后旧线程即使遭遇快速重启也必然退出。 */
+    private var monitorSessionActive: java.util.concurrent.atomic.AtomicBoolean? = null
+
+    /** Closeable 泄漏检测后台线程句柄。 */
+    private var leakMonitorThread: Thread? = null
+
+    /** FD 泄漏检测后台线程句柄。 */
+    private var fdMonitorThread: Thread? = null
+
+    /** 零拷贝检测后台线程句柄。 */
+    private var zeroCopyMonitorThread: Thread? = null
+
     /**
      * 初始化 IO Hook。
      * 优先安装 Native PLT Hook，失败则降级为 Java 代理。
      */
+    @Synchronized
     fun init() {
         if (initialized) {
             return
         }
         initialized = true
+        val sessionActive = java.util.concurrent.atomic.AtomicBoolean(true)
+        monitorSessionActive = sessionActive
 
         // 注册为 JNI 静态回调的活跃实例，Native 事件经伴生对象桥接到本实例
         activeHook = this
@@ -139,15 +157,21 @@ class NativeIoHook(private val config: IoConfig) {
         // 三个后台监视器统一走 ApmExecutors，保证 daemon + "apm-" 前缀命名 + 最低优先级，
         // 既便于线程 dump 定位，也不会阻止宿主进程退出。
         if (config.enableCloseableLeak) {
-            ApmExecutors.startThread(THREAD_NAME_LEAK) { monitorCloseableLeaks() }
+            leakMonitorThread = ApmExecutors.startThread(THREAD_NAME_LEAK) {
+                monitorCloseableLeaks(sessionActive)
+            }
         }
 
         if (config.enableFdLeakDetection) {
-            ApmExecutors.startThread(THREAD_NAME_FD) { monitorFdLeaks() }
+            fdMonitorThread = ApmExecutors.startThread(THREAD_NAME_FD) {
+                monitorFdLeaks(sessionActive)
+            }
         }
 
         if (config.enableZeroCopyDetection) {
-            ApmExecutors.startThread(THREAD_NAME_ZERO_COPY) { monitorZeroCopy() }
+            zeroCopyMonitorThread = ApmExecutors.startThread(THREAD_NAME_ZERO_COPY) {
+                monitorZeroCopy(sessionActive)
+            }
         }
     }
 
@@ -178,7 +202,7 @@ class NativeIoHook(private val config: IoConfig) {
                 monitorSafely { reportProxyLatency(path, OP_READ, durationMs, if (value >= 0) 1L else 0L) }
                 if (value >= 0) {
                     totalBytes++
-                    monitorSafely { onRead(path, 1, 1) }
+                    monitorSafely { onStreamReadChunk(path, 1, 1) }
                 }
                 return value
             }
@@ -191,7 +215,7 @@ class NativeIoHook(private val config: IoConfig) {
                 monitorSafely { reportProxyLatency(path, OP_READ, durationMs, count.coerceAtLeast(0).toLong()) }
                 if (count > 0) {
                     totalBytes += count
-                    monitorSafely { onRead(path, count, length) }
+                    monitorSafely { onStreamReadChunk(path, count, length) }
                 }
                 return count
             }
@@ -229,7 +253,13 @@ class NativeIoHook(private val config: IoConfig) {
                 }
             }
         }
-        monitorSafely { registerSession(wrapper, path) }
+        monitorSafely {
+            registerSession(wrapper, path)
+            // Duplicate-read detection counts opened input streams, not individual read() buffer chunks.
+            if (initialized) {
+                recordDuplicateReadIfNeeded(path)
+            }
+        }
         return wrapper
     }
 
@@ -297,35 +327,34 @@ class NativeIoHook(private val config: IoConfig) {
     }
 
     /**
-     * Registers one Java proxy session and optional leak tracking.
+     * Registers one Java proxy session and optional leak tracking with O(1) bounded FIFO eviction.
      *
      * @param proxy proxy object returned to the caller
      * @param path logical file path
      * @return unique session identifier
      */
-    @Suppress("DEPRECATION")
     private fun registerSession(proxy: Any, path: String): Int {
         val sessionId = nextSessionId.incrementAndGet()
         proxySessionIds[proxy] = sessionId
-        // 会话表有界：未启用泄漏检测时 GC 清理不运行，超限则逐出最旧会话，
-        // 防止只创建不 close 的 wrapper 让 activeSessions/openFdPaths 无限增长。
-        if (activeSessions.size >= MAX_TRACKED_SESSIONS) {
-            activeSessions.keys.minOrNull()?.let { oldest ->
-                activeSessions.remove(oldest)
-                openFdPaths.remove(oldest)
-                // 淘汰会话必须同步清理泄漏跟踪，否则其 PhantomReference 仍指向已失效的 sessionId。
-                sessionRefs.remove(oldest)?.let { reference ->
-                    closeableRefs.remove(reference)
-                    reference.clear()
-                }
+        // 会话表有界：未启用泄漏检测时 GC 清理不运行，超限 O(1) 逐出队头最旧会话，
+        // 防止只创建不 close 的 wrapper 让会话索引或 openFdPaths 无限增长。
+        val evictedId = synchronized(sessionOrderLock) {
+            val oldest = if (activeSessionIds.size >= MAX_TRACKED_SESSIONS) {
+                activeSessionIds.removeFirst()
+            } else {
+                null
+            }
+            activeSessionIds.addLast(sessionId)
+            oldest
+        }
+        if (evictedId != null) {
+            openFdPaths.remove(evictedId)
+            // 淘汰会话必须同步清理泄漏跟踪，否则其 PhantomReference 仍指向已失效的 sessionId。
+            sessionRefs.remove(evictedId)?.let { reference ->
+                closeableRefs.remove(reference)
+                reference.clear()
             }
         }
-        activeSessions[sessionId] = IoSession(
-            path = path,
-            openTime = ApmClock.monotonicTimeMillis(),
-            threadName = Thread.currentThread().name,
-            isMainThread = Looper.myLooper() == Looper.getMainLooper()
-        )
         if (config.enableCloseableLeak) {
             val reference = PhantomReference(proxy, closeableQueue)
             closeableRefs[reference] = CloseableMetadata(sessionId, path)
@@ -338,20 +367,29 @@ class NativeIoHook(private val config: IoConfig) {
     }
 
     /**
-     * 记录一次 IO 读取操作。
+     * 记录一次手动 IO 读取操作（包含吞吐、小 buffer 与重复读计数）。
+     * 经 [wrapInputStream] 读取的分块改走 [onStreamReadChunk]，避免单次大文件分块读误报重复读。
      *
      * @param path 文件路径。
      * @param bytesRead 读取字节数。
      * @param bufferUsed 使用的 buffer 大小。
      */
     fun onRead(path: String, bytesRead: Int, bufferUsed: Int) {
-        if (!initialized) {
+        if (!initialized || bytesRead <= 0) {
             return
         }
-        if (bytesRead <= 0) {
-            return
-        }
+        onStreamReadChunk(path, bytesRead, bufferUsed)
+        recordDuplicateReadIfNeeded(path)
+    }
 
+    /**
+     * Records throughput and small-buffer checks for one chunk read through a wrapped InputStream
+     * without counting every buffer read as a separate file open.
+     */
+    private fun onStreamReadChunk(path: String, bytesRead: Int, bufferUsed: Int) {
+        if (!initialized || bytesRead <= 0) {
+            return
+        }
         // 更新吞吐量统计
         if (ThroughputSourcePolicy.shouldCountJava(config.enableThroughputStats)) {
             totalReadBytes.addAndGet(bytesRead.toLong())
@@ -374,8 +412,10 @@ class NativeIoHook(private val config: IoConfig) {
                 )
             )
         }
+    }
 
-        // 重复读检测
+    /** Increments bounded duplicate-read counts and emits once when the threshold is crossed. */
+    private fun recordDuplicateReadIfNeeded(path: String) {
         val readCount = incrementBoundedReadCount(path)
         if (readCount != null && DuplicateReadGate.shouldReport(readCount, config.duplicateReadThreshold)) {
             Apm.emit(
@@ -427,16 +467,24 @@ class NativeIoHook(private val config: IoConfig) {
     }
 
     /**
-     * 记录流关闭，分析 IO 会话数据。
+     * 记录已包装流的关闭，注销其泄漏跟踪并更新 FD 释放计数。
      *
-     * @param source 原始流对象。
-     * @param totalBytes 总字节数。
+     * 仅对经 [wrapInputStream]/[wrapOutputStream] 注册过的代理对象生效；未注册的手动流为安全 no-op。
+     * `totalBytes` 为二进制兼容保留参数，单次操作字节与耗时由读写/关闭调用边界直接上报。
+     *
+     * @param source 原始代理流对象。
+     * @param totalBytes 保留的兼容参数（未单独重新计入吞吐量）。
      */
     fun onClose(source: Any, totalBytes: Long) {
+        if (!initialized) {
+            return
+        }
         val sessionId = proxySessionIds.remove(source) ?: return
         // 会话可能已被容量淘汰；仍须清理泄漏跟踪并记录 FD 关闭，
         // 否则一个正常关闭的流会在 PhantomReference 触发时被误报为 closeable 泄漏。
-        activeSessions.remove(sessionId)
+        synchronized(sessionOrderLock) {
+            activeSessionIds.remove(sessionId)
+        }
         sessionRefs.remove(sessionId)?.let { reference ->
             closeableRefs.remove(reference)
             reference.clear()
@@ -445,7 +493,6 @@ class NativeIoHook(private val config: IoConfig) {
         if (config.enableFdLeakDetection) {
             recordFdClose(sessionId)
         }
-        // Stream lifetime is not operation latency; wrapper call boundaries report actual duration.
     }
 
     // ========================================================================
@@ -474,11 +521,11 @@ class NativeIoHook(private val config: IoConfig) {
      * 定期检查 /proc/self/fd 目录，统计打开的 FD 数量。
      * 超过阈值时上报。
      */
-    private fun monitorFdLeaks() {
-        while (initialized) {
+    private fun monitorFdLeaks(sessionActive: java.util.concurrent.atomic.AtomicBoolean) {
+        while (sessionActive.get() && initialized) {
             try {
                 Thread.sleep(FD_CHECK_INTERVAL_MS)
-                if (!initialized) {
+                if (!sessionActive.get() || !initialized) {
                     break
                 }
 
@@ -574,22 +621,34 @@ class NativeIoHook(private val config: IoConfig) {
         }
     }
 
-    /** Reports actual explicit-wrapper operation latency without using stream lifetime as duration. */
+    /** Reports actual explicit-wrapper operation latency and large-buffer operations. */
     private fun reportProxyLatency(path: String, operation: String, durationMs: Long, bytes: Long) {
-        if (durationMs < minOf(config.mainThreadIoThresholdMs, config.singleIoThresholdMs)) {
+        if (!initialized) {
+            return
+        }
+        val isReadOrWrite = operation == OP_READ || operation == OP_WRITE
+        val isLargeBuffer = isReadOrWrite &&
+            config.largeBufferSize > 0L &&
+            bytes >= config.largeBufferSize
+        if (!isLargeBuffer && durationMs < minOf(config.mainThreadIoThresholdMs, config.singleIoThresholdMs)) {
             return
         }
         val isMainThread = Looper.myLooper() == Looper.getMainLooper()
         val slowOnMain = isMainThread && durationMs >= config.mainThreadIoThresholdMs
         val slowOperation = durationMs >= config.singleIoThresholdMs
-        if (!slowOnMain && !slowOperation) {
+        if (!slowOnMain && !slowOperation && !isLargeBuffer) {
             return
+        }
+        val severity = when {
+            slowOnMain -> ApmSeverity.ERROR
+            slowOperation -> ApmSeverity.WARN
+            else -> ApmSeverity.INFO
         }
         Apm.emit(
             module = MODULE_IO,
             name = if (slowOnMain) EVENT_MAIN_THREAD_IO else EVENT_IO_ISSUE,
             kind = ApmEventKind.ALERT,
-            severity = if (slowOnMain) ApmSeverity.ERROR else ApmSeverity.WARN,
+            severity = severity,
             priority = ApmPriority.NORMAL,
             fields = mapOf(
                 FIELD_PATH to path.take(MAX_PATH_LENGTH),
@@ -739,13 +798,21 @@ class NativeIoHook(private val config: IoConfig) {
 
         val slowOnMain = isMainThread && durationMs >= config.mainThreadIoThresholdMs
         val slowOperation = durationMs >= config.singleIoThresholdMs
-        // Only read/write callbacks carry actual syscall duration; wrapper-marked calls report on the Java boundary.
-        if (isReadOrWrite && !insideJavaProxy && (slowOnMain || slowOperation)) {
+        val isLargeBuffer = isReadOrWrite &&
+            config.largeBufferSize > 0L &&
+            bytes >= config.largeBufferSize
+        // Only read/write callbacks carry actual syscall duration/bytes; wrapper-marked calls report on the Java boundary.
+        if (isReadOrWrite && !insideJavaProxy && (slowOnMain || slowOperation || isLargeBuffer)) {
+            val severity = when {
+                slowOnMain -> ApmSeverity.ERROR
+                slowOperation -> ApmSeverity.WARN
+                else -> ApmSeverity.INFO
+            }
             Apm.emit(
                 module = MODULE_IO,
                 name = if (slowOnMain) EVENT_MAIN_THREAD_IO else EVENT_IO_ISSUE,
                 kind = ApmEventKind.ALERT,
-                severity = if (slowOnMain) ApmSeverity.ERROR else ApmSeverity.WARN,
+                severity = severity,
                 priority = ApmPriority.NORMAL,
                 fields = mapOf(
                     FIELD_PATH to path.take(MAX_PATH_LENGTH),
@@ -783,15 +850,17 @@ class NativeIoHook(private val config: IoConfig) {
      * PhantomReference 被 GC 回收到 ReferenceQueue 时，
      * 说明流对象已被 GC 但未被显式 close。
      */
-    private fun monitorCloseableLeaks() {
-        while (initialized) {
+    private fun monitorCloseableLeaks(sessionActive: java.util.concurrent.atomic.AtomicBoolean) {
+        while (sessionActive.get() && initialized) {
             try {
                 val ref = closeableQueue.remove(CLOSEABLE_CHECK_INTERVAL_MS)
                 if (ref != null) {
                     val metadata = closeableRefs.remove(ref)
                     if (metadata != null) {
                         sessionRefs.remove(metadata.sessionId)
-                        activeSessions.remove(metadata.sessionId)
+                        synchronized(sessionOrderLock) {
+                            activeSessionIds.remove(metadata.sessionId)
+                        }
                         openFdPaths.remove(metadata.sessionId)
                         Apm.emit(
                             module = MODULE_IO,
@@ -849,11 +918,11 @@ class NativeIoHook(private val config: IoConfig) {
      * 定期扫描拷贝链，检测是否存在多次小 buffer 拷贝的场景。
      * 当同一拷贝链的 bufferCountSum / copyCount > 阈值时，上报零拷贝优化建议。
      */
-    private fun monitorZeroCopy() {
-        while (initialized) {
+    private fun monitorZeroCopy(sessionActive: java.util.concurrent.atomic.AtomicBoolean) {
+        while (sessionActive.get() && initialized) {
             try {
                 Thread.sleep(ZERO_COPY_CHECK_INTERVAL_MS)
-                if (!initialized) {
+                if (!sessionActive.get() || !initialized) {
                     break
                 }
 
@@ -897,13 +966,25 @@ class NativeIoHook(private val config: IoConfig) {
     }
 
     /** 释放资源。 */
+    @Synchronized
     fun destroy() {
         initialized = false
+        // 失效当前会话令牌并唤醒休眠中的后台线程，避免 destroy+init 快速重启泄漏旧线程。
+        monitorSessionActive?.set(false)
+        monitorSessionActive = null
+        leakMonitorThread?.interrupt()
+        leakMonitorThread = null
+        fdMonitorThread?.interrupt()
+        fdMonitorThread = null
+        zeroCopyMonitorThread?.interrupt()
+        zeroCopyMonitorThread = null
         // 注销 JNI 静态回调的活跃实例，避免销毁后继续接收 Native 事件
         if (activeHook === this) {
             activeHook = null
         }
-        activeSessions.clear()
+        synchronized(sessionOrderLock) {
+            activeSessionIds.clear()
+        }
         readFileCounts.clear()
         readCountSaturated = false
         smallBufferReportedPaths.clear()

@@ -107,7 +107,18 @@ class OtelEventBridge(private val config: OtelConfig) {
         event.foreground?.let { attributes["app.foreground"] = it }
 
         for ((key, value) in event.fields) {
-            if (value != null) attributes["field.$key"] = value
+            if (value != null) {
+                // Normalize non-finite Double/Float values to strings, matching OtelSpanExporter.
+                attributes["field.$key"] = when (value) {
+                    is Double -> if (value.isFinite()) value else value.toString()
+                    is Float -> if (value.isFinite()) value else value.toString()
+                    else -> value
+                }
+            }
+        }
+        for ((key, value) in event.globalContext) {
+            // 与 OtelSpanExporter 保持一致，保留全局/业务上下文属性（含 FILE 事件）
+            attributes["context.$key"] = value
         }
         for ((key, value) in event.extras) {
             attributes["extras.$key"] = value
@@ -118,7 +129,8 @@ class OtelEventBridge(private val config: OtelConfig) {
             "severityText" to event.severity.name,
             "epochMs" to event.timestamp,
             "attributes" to attributes,
-            "resource" to resourceData()
+            "resource" to resourceData(),
+            "collectorEndpoint" to config.endpoint
         )
     }
 

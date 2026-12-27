@@ -19,5 +19,10 @@
     static void onNativeIoEvent(java.lang.String, java.lang.String, long, long, boolean);
 }
 
+# Host ApmConfigProvider implementations are instantiated reflectively by ApmInitProvider.
+-keep class * implements com.apm.core.ApmConfigProvider {
+    <init>();
+}
+
 # Optional integrations are compileOnly and provided by host apps when enabled.
 -dontwarn okhttp3.**

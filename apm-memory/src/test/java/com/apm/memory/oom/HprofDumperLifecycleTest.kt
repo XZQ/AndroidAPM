@@ -205,6 +205,41 @@ class HprofDumperLifecycleTest {
         }
     }
 
+    /** When fork dump fails closed with FORK_ERROR, HprofDumper falls back cleanly to direct dump. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun `fork error fails closed and falls back to direct dump`() {
+        val context = RuntimeEnvironment.getApplication()
+        val reports = java.util.concurrent.LinkedBlockingQueue<MemoryReport>()
+        val forkCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val directCalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dumper = HprofDumper(
+            context = context,
+            config = MemoryConfig(enableHprofDump = true, enableForkHprofDump = true),
+            logger = logger,
+            directDump = { file ->
+                directCalled.set(true)
+                file.writeBytes(minimalArtHprof())
+            },
+            reportSink = MemoryReportSink { reports.add(it) },
+            forkDumpAction = {
+                forkCalled.set(true)
+                -1
+            }
+        )
+        try {
+            dumper.init()
+            dumper.dumpAsync("fork-fallback")
+            val report = reports.poll(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            assertNotNull("direct fallback must produce a dump report", report)
+            assertTrue("fork entry must be invoked first", forkCalled.get())
+            assertTrue("FORK_ERROR must fall back to directDump", directCalled.get())
+        } finally {
+            dumper.shutdown()
+            assertTrue(executor(dumper).awaitTermination(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        }
+    }
+
     /** Real ART's four-byte object IDs and primitive-array layout exercise the successful strip path. */
     private fun minimalArtHprof(): ByteArray {
         val heap = ByteArrayOutputStream().also { bytes ->

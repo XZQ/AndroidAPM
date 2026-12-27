@@ -1,6 +1,6 @@
 # apm-launch 模块
 
-> 同步日期：2026-12-19｜模块名：`launch`
+> 同步日期：2026-12-27｜模块名：`launch`
 
 ## 目的与入口
 
@@ -12,7 +12,7 @@
 
 事件：`cold_start`, `first_frame_rendered`, `launch_bottleneck`。
 
-阶段可包含：process start、ContentProvider、Application onCreate、Activity create/resume、first frame。`onContentProviderCreateStart/End` 与 `onAppOnCreateStart/End` 不会自动插入宿主代码；宿主同时上报 `onAppOnCreateStart/End` 时，冷启动与首帧事件额外携带 `phaseAppOnCreateMs`（Application.onCreate 自身耗时），缺少 start 边界则省略该字段而不是用进程基线伪造。首帧追踪独立于 `enableColdStart`：关闭冷启动事件时仍在进程首个 Activity 创建路径注册首帧监听；冷启动超过 `launchTimeoutMs` 的进程既不发冷启动事件也不作为首帧基线。
+阶段可包含：process start、ContentProvider、Application onCreate、Activity create/resume、first frame。`onContentProviderCreateStart/End` 与 `onAppOnCreateStart/End` 不会自动插入宿主代码；未调用 `onAppOnCreateEnd` 时，`cold_start` 与 `first_frame_rendered` 均省略 `phaseAppCreateMs`/`phaseActivityCreateMs` 而不重复计入总耗时；宿主同时上报 `onAppOnCreateStart/End` 时额外携带 `phaseAppOnCreateMs`（Application.onCreate 自身耗时），缺少 start 边界则省略。瓶颈归因（`launch_bottleneck`）在比较各阶段时先从 `phaseAppCreateMs` 中扣除已单独计量的 `phaseContentProviderMs`，使非重叠的 `content_provider` 与 `app_init` 阶段可公平胜出。首帧追踪独立于 `enableColdStart`：关闭冷启动事件时仍在进程首个 Activity 创建路径注册首帧监听；冷启动超过 `launchTimeoutMs` 的进程既不发冷启动事件也不作为首帧基线。
 
 ## 热/温启动
 
@@ -55,4 +55,4 @@ Config、LaunchModule 和 RelaunchTracker 覆盖冷/热/温计算和状态转换
 
 ## 时间语义
 
-LaunchModule 的阶段起止统一使用 `SystemClock.elapsedRealtime()`，与 `Process.getStartElapsedRealtime()` 同基准且都包含 deep sleep，避免和 `nanoTime`/uptime 混用产生设备开机后的累计偏移。模块也向 RelaunchTracker 显式传入同一时基；独立使用该 tracker 时默认仍为 `ApmClock` 单调时间。上报 timestamp 保持 epoch。回归故意分离 elapsed/uptime 并校验各阶段的精确区间。
+LaunchModule 的阶段起止统一使用 `SystemClock.elapsedRealtime()`，与 `Process.getStartElapsedRealtime()` 同基准且都包含 deep sleep，避免和 `nanoTime`/uptime 混用产生设备开机后的累计偏移。模块也向 RelaunchTracker 显式传入同一时基；`RelaunchTracker` 本身不内置时钟，独立调用方须自行传入同一单调时基的 `nowMs`。上报 timestamp 保持 epoch。回归故意分离 elapsed/uptime 并校验各阶段的精确区间。

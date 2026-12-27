@@ -248,35 +248,46 @@ object Apm {
             onError = { error -> recordInternalError(ERROR_TAG_BIZ_CONTEXT, error) }
         )
         stagedBizContextSource = bizContextSource
-        // 创建本地存储：根据配置选择文件存储或 SQLite 持久化存储
-        val store: EventStore = when (config.storageType) {
-            StorageType.SQLITE -> {
-                val dbHelper = EventDbHelper(application)
-                SQLiteEventStore(
-                    dbHelper = dbHelper,
-                    maxPayloadBytes = config.maxStoredPayloadBytes,
-                    maxEventPayloadBytes = config.maxEventPayloadBytes
-                )
-            }
-            StorageType.FILE -> {
-                // FILE 存储不实现 PendingEventStore，持久 outbox（崩溃/重启重放、
-                // 成功确认删除）会被静默关闭，上传退化为尽力而为——显式警告接入方
-                logger.w(
-                    "StorageType.FILE has no durable outbox: uploads are " +
-                        "fire-and-forget and events are not replayed after restart. " +
-                        "Use StorageType.SQLITE for durable delivery."
-                )
-                FileEventStore(application)
+        val isUploaderProcess = application.isMainProcessCompat()
+        val ipcForwardOnly = config.enableMultiProcessCoordination && !isUploaderProcess
+        // 创建本地存储：多进程转发子进程只写 IPC 目录，不打开共享 SQLite outbox 或启动持久上传器，
+        // 避免与主进程竞争数据库锁或从子进程发起网络上传。
+        val store: EventStore = if (ipcForwardOnly) {
+            IpcForwardOnlyEventStore()
+        } else {
+            when (config.storageType) {
+                StorageType.SQLITE -> {
+                    val dbHelper = EventDbHelper(application)
+                    SQLiteEventStore(
+                        dbHelper = dbHelper,
+                        maxPayloadBytes = config.maxStoredPayloadBytes,
+                        maxEventPayloadBytes = config.maxEventPayloadBytes
+                    )
+                }
+                StorageType.FILE -> {
+                    // FILE 存储不实现 PendingEventStore，持久 outbox（崩溃/重启重放、
+                    // 成功确认删除）会被静默关闭，上传退化为尽力而为——显式警告接入方
+                    logger.w(
+                        "StorageType.FILE has no durable outbox: uploads are " +
+                            "fire-and-forget and events are not replayed after restart. " +
+                            "Use StorageType.SQLITE for durable delivery."
+                    )
+                    FileEventStore(application)
+                }
             }
         }
         stagedStore = store
 
-        // 上传通道：优先使用显式自定义 uploader，其次按 endpoint 自动推导。
-        val uploader: ApmUploader = UploaderFactory.create(
-            config = config,
-            durableStore = store is com.apm.storage.PendingEventStore,
-            logger = logger.withComponent(UPLOADER_MODULE)
-        )
+        // 上传通道：子进程纯 IPC 转发不构造真实网络上传器；主进程按显式 uploader / endpoint 推导。
+        val uploader: ApmUploader = if (ipcForwardOnly) {
+            IpcForwardOnlyApmUploader()
+        } else {
+            UploaderFactory.create(
+                config = config,
+                durableStore = store is com.apm.storage.PendingEventStore,
+                logger = logger.withComponent(UPLOADER_MODULE)
+            )
+        }
         stagedUploader = uploader
 
         // 限流器：按 module/name 分桶，超出配额的事件被丢弃
@@ -323,7 +334,6 @@ object Apm {
             maxModuleQueueSharePercent = config.dispatcherMaxModuleQueueSharePercent
         )
         stagedDispatcher = dispatcher
-        val isUploaderProcess = application.isMainProcessCompat()
         val processCoordinator = if (config.enableMultiProcessCoordination) {
             val coordinator = ProcessEventCoordinator(
                 context = application,
@@ -440,10 +450,11 @@ object Apm {
     fun stop() {
         val currentState = synchronized(initLock) {
             val active = state ?: return
-            // 先切断新的事件入口，避免 stop 过程中继续接收上报。
+            // 先切断新的事件入口并释放旧会话模块注册表，避免清理期间新 register 的模块被尾声清空误删。
             cleanupInProgress = true
             retiringState = active
             state = null
+            modules.clear()
             active
         }
         try {
@@ -480,11 +491,6 @@ object Apm {
     /** Releases transition ownership only after every old-runtime cleanup phase has returned. */
     private fun finishLifecycleCleanup() {
         synchronized(initLock) {
-            // 会话终止即释放模块注册表：stop/revoke 后同名模块可重新注册，
-            // 下次 init 不会隐式复用上一会话的模块实例（宿主须显式重新 register）。
-            // 清空与 register/init 共用 initLock；清理期间新 register 进入的是下一会话的注册表，
-            // 不会被本次清空误删，也不会启动到正在关闭的旧 runtime。
-            modules.clear()
             retiringState = null
             cleanupInProgress = false
         }
@@ -797,15 +803,20 @@ object Apm {
         val currentState = synchronized(initLock) {
             collectionConsentRevoked = true
             if (cleanupInProgress) {
-                // Close admission immediately, but do not race a second erase/close against its owner.
+                // Close admission immediately (including child-process IPC), without racing a second erase.
                 retiringState?.dispatcher?.closeDeliveryForConsentRevocation()
+                retiringState?.processCoordinator?.closeForConsentRevocation()
                 return unresolvedConsentCleanup(retiringState != null)
             }
             val active = state
             cleanupInProgress = true
             retiringState = active
             active?.dispatcher?.closeDeliveryForConsentRevocation()
+            active?.processCoordinator?.closeForConsentRevocation()
             state = null
+            if (active != null) {
+                modules.clear()
+            }
             active
         }
         try {
@@ -867,8 +878,12 @@ object Apm {
                 ),
                 clearedIpcFileCount = ipcCleanup.clearedFileCount +
                     (dormantCleanup?.clearedIpcFileCount ?: 0),
-                ipcFilesCleared = ipcCleanup.allFilesCleared &&
-                    (dormantCleanup?.ipcFilesCleared ?: true),
+                ipcFilesCleared = if (currentState.processCoordinator != null) {
+                    ipcCleanup.allFilesCleared && (dormantCleanup?.ipcFilesCleared ?: true)
+                } else {
+                    // 未启用协调器时只有 dormantCleanup 真正扫描并清理了 IPC 目录；跳过时不得宣称已清理。
+                    dormantCleanup?.ipcFilesCleared == true
+                },
                 storageCleared = storageCleanup.storageCleared &&
                     (dormantCleanup?.storageCleared ?: true)
             ).withUploadWorkerStopped(storageCleanup.uploadWorkerStopped)
@@ -1063,9 +1078,9 @@ object Apm {
                             previousDiagnosticDrops.getAndSet(diagnosticsStatus.droppedRecords)).coerceAtLeast(0L)
                         val writeFailureDelta = (diagnosticsStatus.writeFailures -
                             previousDiagnosticWriteFailures.getAndSet(diagnosticsStatus.writeFailures)).coerceAtLeast(0L)
-                        val report = monitor.generateReport().copy(
-                            diagnosticDroppedCount = droppedDelta,
-                            diagnosticWriteFailureCount = writeFailureDelta
+                        val report = monitor.generateReport().withDiagnosticDeltas(
+                            droppedCount = droppedDelta,
+                            writeFailureCount = writeFailureDelta
                         )
                         publishSdkHealthReport(
                             report = report,
@@ -1319,4 +1334,22 @@ object Apm {
     private const val ERROR_TAG_AUTO_THROTTLE_STOP = "auto_throttle_stop"
     /** Recoverable-boundary tag for one self-monitor/auto-throttle periodic tick. */
     private const val ERROR_TAG_SELF_MONITOR_TICK = "self_monitor_tick"
+
+    /**
+     * Lightweight no-op store for non-uploader child processes under multi-process coordination.
+     * Prevents child processes from opening the shared SQLite outbox or spawning an upload worker.
+     */
+    private class IpcForwardOnlyEventStore : EventStore {
+        override fun append(event: ApmEvent) = Unit
+        override fun readRecent(limit: Int): List<String> = emptyList()
+        override fun clear() = Unit
+    }
+
+    /**
+     * Lightweight no-op uploader for non-uploader child processes under multi-process coordination.
+     */
+    private class IpcForwardOnlyApmUploader : ApmUploader {
+        override fun upload(event: ApmEvent): Boolean = true
+        override fun isUploadWorkerStopped(): Boolean = true
+    }
 }

@@ -1,5 +1,6 @@
 package com.apm.network
 
+import com.apm.core.Apm
 import com.apm.core.ApmClock
 import okhttp3.*
 import java.io.IOException
@@ -76,18 +77,25 @@ class ApmEventListener(
     }
 
     override fun callStart(call: Call) {
-        networkModule.recordIntegrationObservation()
-        if (reportSummary) ListenerSummaryOwners.register(call, networkModule)
-        // 容量保护：若 callEnd/callFailed 因异常路径未触发，防止 map 无限增长泄漏
-        if (callTimings.size >= MAX_TRACKED_CALLS) {
-            evictOldestTiming()
+        if (!networkModule.isStarted) {
+            return
         }
-        val timing = CallTiming()
-        timing.callStartNs = ApmClock.monotonicTimeNanos()
-        // OkHttp 4.x 中 request() 是函数调用，不是属性
-        timing.url = call.request().url.toString()
-        timing.method = call.request().method
-        callTimings[call] = timing
+        try {
+            networkModule.recordIntegrationObservation()
+            if (reportSummary) ListenerSummaryOwners.register(call, networkModule)
+            // 容量保护：若 callEnd/callFailed 因异常路径未触发，防止 map 无限增长泄漏
+            if (callTimings.size >= MAX_TRACKED_CALLS) {
+                evictOldestTiming()
+            }
+            val timing = CallTiming()
+            timing.callStartNs = ApmClock.monotonicTimeNanos()
+            // OkHttp 4.x 中 request() 是函数调用，不是属性
+            timing.url = call.request().url.toString()
+            timing.method = call.request().method
+            callTimings[call] = timing
+        } catch (error: Exception) {
+            Apm.recordInternalError(ERROR_LISTENER, error)
+        }
     }
 
     /**
@@ -136,7 +144,11 @@ class ApmEventListener(
     }
 
     override fun requestHeadersStart(call: Call) {
-        callTimings[call]?.requestHeaderStartNs = ApmClock.monotonicTimeNanos()
+        callTimings[call]?.let {
+            it.requestHeaderStartNs = ApmClock.monotonicTimeNanos()
+            // Reset per-hop request body bytes so redirects never retain a previous hop's size.
+            it.requestBodyBytes = 0L
+        }
     }
 
     override fun requestHeadersEnd(call: Call, request: Request) {
@@ -162,7 +174,12 @@ class ApmEventListener(
     }
 
     override fun responseBodyStart(call: Call) {
-        callTimings[call]?.responseBodyStartNs = ApmClock.monotonicTimeNanos()
+        callTimings[call]?.let {
+            it.responseBodyStartNs = ApmClock.monotonicTimeNanos()
+            // Reset previous-hop body metrics so redirects report the final hop's failure/bytes accurately.
+            it.responseBodyMs = 0L
+            it.responseBodyBytes = 0L
+        }
     }
 
     /**
@@ -201,35 +218,42 @@ class ApmEventListener(
      * 同时额外上报分阶段耗时。
      */
     private fun reportNetworkStats(timing: CallTiming, totalMs: Long, error: String?) {
-        val statusCode = if (error != null) STATUS_CODE_NETWORK_ERROR else timing.statusCode
-        // callEnd/callFailed own the default summary; the interceptor detects this ownership at entry.
-        if (reportSummary) {
-            networkModule.onRequestComplete(
-                url = timing.url,
+        try {
+            val statusCode = if (error != null) STATUS_CODE_NETWORK_ERROR else timing.statusCode
+            // callEnd/callFailed own the default summary; the interceptor detects this ownership at entry.
+            if (reportSummary) {
+                networkModule.onRequestComplete(
+                    url = timing.url,
+                    method = timing.method,
+                    statusCode = statusCode,
+                    durationMs = totalMs,
+                    requestSize = timing.requestBodyBytes,
+                    responseSize = timing.responseBodyBytes,
+                    error = error
+                )
+            }
+            // 上报分阶段耗时
+            val stats = NetworkRequestStats(
+                url = timing.url.take(MAX_URL_LENGTH),
                 method = timing.method,
                 statusCode = statusCode,
-                durationMs = totalMs,
-                requestSize = timing.requestBodyBytes,
-                responseSize = timing.responseBodyBytes,
+                dnsMs = timing.dnsMs,
+                tcpMs = timing.tcpMs,
+                tlsMs = timing.tlsMs,
+                requestHeaderMs = timing.requestHeaderMs,
+                responseHeaderMs = timing.responseHeaderMs,
+                responseBodyMs = timing.responseBodyMs,
+                totalMs = totalMs,
                 error = error
             )
-        }
-        // 上报分阶段耗时
-        val stats = NetworkRequestStats(
-            url = timing.url.take(MAX_URL_LENGTH),
-            method = timing.method,
-            statusCode = statusCode,
-            dnsMs = timing.dnsMs,
-            tcpMs = timing.tcpMs,
-            tlsMs = timing.tlsMs,
-            requestHeaderMs = timing.requestHeaderMs,
-            responseHeaderMs = timing.responseHeaderMs,
-            responseBodyMs = timing.responseBodyMs,
-            totalMs = totalMs,
-            error = error
-        )
-        if (totalMs >= slowThresholdMs || error != null) {
-            networkModule.onNetworkPhaseStats(stats)
+            if (totalMs >= slowThresholdMs || error != null) {
+                // listener 已按配置阈值完成门控，直接走内部上报避免被模块默认阈值二次丢弃
+                networkModule.reportPhaseStatsFromListener(stats)
+            }
+        } catch (failure: Exception) {
+            // OkHttp invokes EventListener callbacks inside host close()/string() paths; isolate
+            // telemetry failures so they never break a completed host request or mask IOException.
+            Apm.recordInternalError(ERROR_LISTENER, failure)
         }
     }
 
@@ -254,39 +278,75 @@ class ApmEventListener(
         private const val STATUS_CODE_NETWORK_ERROR = -1
         /** 尚未收到响应头时的未知状态码。 */
         private const val STATUS_CODE_UNKNOWN = 0
+        /** Payload-free telemetry failure tag for OkHttp EventListener callbacks. */
+        private const val ERROR_LISTENER = "network_event_listener"
 
         /**
          * 创建 EventListener.Factory。
          * 用于 OkHttp Builder 的 eventListenerFactory 方法。
+         *
+         * 默认复用 [networkModule] 配置的慢请求阈值，且跨请求复用单个线程安全的
+         * [ApmEventListener] 实例，避免每次 HTTP 请求重复分配监听器与 ConcurrentHashMap。
          */
-        fun factory(networkModule: NetworkModule, slowThresholdMs: Long = NetworkConfig.DEFAULT_SLOW_THRESHOLD_MS, reportSummary: Boolean = true): EventListener.Factory {
-            return EventListener.Factory {
-                ApmEventListener(networkModule, slowThresholdMs, reportSummary)
-            }
+        fun factory(
+            networkModule: NetworkModule,
+            slowThresholdMs: Long = networkModule.slowThresholdMs,
+            reportSummary: Boolean = true
+        ): EventListener.Factory {
+            val sharedListener = ApmEventListener(networkModule, slowThresholdMs, reportSummary)
+            return EventListener.Factory { sharedListener }
         }
     }
 }
 
 /** Weak per-call ownership prevents the compatibility interceptor from reporting a second summary. */
 internal object ListenerSummaryOwners {
-    /** Values contain no Call or listener references, so abandoned calls can be garbage collected. */
-    private val owners = java.util.WeakHashMap<Call, MutableSet<NetworkModule>>()
+    /**
+     * Common single-module path stores the [NetworkModule] directly to avoid allocating a HashSet
+     * per HTTP call; only multiple modules observing the same call promote to a MutableSet.
+     */
+    private val owners = java.util.WeakHashMap<Call, Any>()
 
     /** Registers summary ownership before the interceptor starts. */
     @Synchronized
     fun register(call: Call, module: NetworkModule) {
-        owners.getOrPut(call) { HashSet() }.add(module)
+        when (val existing = owners[call]) {
+            null -> owners[call] = module
+            module -> Unit
+            is MutableSet<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                (existing as MutableSet<NetworkModule>).add(module)
+            }
+            is NetworkModule -> {
+                owners[call] = HashSet<NetworkModule>(2).apply {
+                    add(existing)
+                    add(module)
+                }
+            }
+        }
     }
 
     /** Captured once by the interceptor before a terminal callback can remove the entry. */
     @Synchronized
-    fun owns(call: Call, module: NetworkModule): Boolean = owners[call]?.contains(module) == true
+    fun owns(call: Call, module: NetworkModule): Boolean {
+        return when (val existing = owners[call]) {
+            module -> true
+            is Set<*> -> module in existing
+            else -> false
+        }
+    }
 
     /** Removes finished or evicted tracking without retaining completed request objects. */
     @Synchronized
     fun remove(call: Call, module: NetworkModule) {
-        val modules = owners[call] ?: return
-        modules.remove(module)
-        if (modules.isEmpty()) owners.remove(call)
+        when (val existing = owners[call]) {
+            module -> owners.remove(call)
+            is MutableSet<*> -> {
+                existing.remove(module)
+                if (existing.isEmpty()) {
+                    owners.remove(call)
+                }
+            }
+        }
     }
 }

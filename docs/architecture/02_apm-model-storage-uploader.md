@@ -106,7 +106,7 @@ interface EventStore {
 
 ### Schema
 
-`EventDbHelper` 数据库版本 4：
+`EventDbHelper` 数据库版本 5：
 
 ```text
 events(
@@ -125,11 +125,10 @@ events(
 )
 -- 索引：idx_priority_ts(priority ASC, timestamp ASC)
 --       idx_priority_desc_ts(priority DESC, timestamp ASC)（v4 新增，claim 排序）
---       idx_lease_expiry_priority_ts(lease_expires_at, priority DESC, timestamp ASC)
 --       idx_event_id(event_id) UNIQUE
 ```
 
-v1 没有可逆 payload，升级到 v2 时直接重建表；旧行不能安全参加 acknowledged replay。v2 到 v3 使用 additive migration，保留 pending payload 并补 `legacy-<rowId>` eventId、空 owner 和 0 expiry。v3 到 v4 同样 additive：只补 `idx_priority_desc_ts(priority DESC, timestamp ASC)` claim 排序索引，行与列不变；该混合方向排序此前既不能正向也不能反向利用 `idx_priority_ts(ASC, ASC)`，claim 每轮只能全表扫描加临时 B-tree 排序，新索引允许沿索引序扫描并在满足 limit 后提前停止。注意：全新安装的 v4 表 `event_id` 为 `NOT NULL`，而由 v3 迁移而来的列为 `NOT NULL DEFAULT ''`，两种形态语义等价但 DDL 文本不同。
+v1 没有可逆 payload，升级到 v2 时直接重建表；旧行不能安全参加 acknowledged replay。v2 到 v3 使用 additive migration，保留 pending payload 并补 `legacy-<rowId>` eventId、空 owner 和 0 expiry。v3 到 v4 同样 additive：只补 `idx_priority_desc_ts(priority DESC, timestamp ASC)` claim 排序索引，行与列不变；该混合方向排序此前既不能正向也不能反向利用 `idx_priority_ts(ASC, ASC)`，claim 每轮只能全表扫描加临时 B-tree 排序，新索引允许沿索引序扫描并在满足 limit 后提前停止。v4 到 v5 移除历史冗余索引 `idx_lease_expiry_priority_ts`（`claimPending` 的 `lease_owner IS NULL OR lease_expires_at <= ?` 无法走该索引，移除后消除每次写入与租约更新的额外写放大），不改动任何行与列。注意：全新安装的 v5 表 `event_id` 为 `NOT NULL`，而由 v3 迁移而来的列为 `NOT NULL DEFAULT ''`，两种形态语义等价但 DDL 文本不同。
 
 ### 写入
 

@@ -286,6 +286,24 @@ class SdkSelfMonitorTest {
         assertEquals(7L, fields["diagnosticWriteFailureCount"])
     }
 
+    /** withDiagnosticDeltas must preserve class-body outboxQueueSize unlike data-class copy(). */
+    @Test
+    fun `withDiagnosticDeltas preserves outboxQueueSize`() {
+        val monitor = SdkSelfMonitor()
+        monitor.updateQueueSize(42)
+
+        val report = monitor.generateReport().withDiagnosticDeltas(
+            droppedCount = 3L,
+            writeFailureCount = 1L
+        )
+
+        assertEquals(42, report.outboxQueueSize)
+        assertEquals(42, report.toCoreHealthFields()["outboxQueueSize"])
+        assertEquals(3L, report.diagnosticDroppedCount)
+        assertEquals(1L, report.diagnosticWriteFailureCount)
+        assertTrue(report.toDiagnosticSummary().contains("outboxQueueSize=42"))
+    }
+
     /** Health telemetry flattens bounded classification maps into typed numeric fields. */
     @Test
     fun `health fields flatten drop reason and priority counts`() {

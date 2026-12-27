@@ -157,6 +157,9 @@ internal class DiagnosticRecorder(
         return synchronized(memoryLock) { memory.map(SizedEntry::entry) }
     }
 
+    /** Reads persisted entries through this recorder's synchronized store handle. */
+    internal fun readPersisted(): DiagnosticReadResult = store.readAll()
+
     /** Returns current diagnostics health without throwing into the host application. */
     fun status(): DiagnosticStatus {
         val currentMemoryBytes = synchronized(memoryLock) { memoryBytes }
@@ -220,6 +223,12 @@ internal class DiagnosticRecorder(
     /** Clears persisted and in-memory records after a bounded writer flush. */
     fun clear(): Boolean {
         flush(EXPLICIT_OPERATION_FLUSH_TIMEOUT_MS)
+        // Drain any remaining queued records (for example while the writer is in disk-error cooldown)
+        // so pre-clear entries cannot resurrect on disk after cooldown expires.
+        val drainedCount = drainQueuedLocked()
+        if (drainedCount > 0) {
+            settlePendingWrites(drainedCount)
+        }
         val cleared = try {
             store.clear()
         } catch (error: Exception) {
@@ -239,7 +248,11 @@ internal class DiagnosticRecorder(
 
     /** Stops file acceptance and drains the writer within a fixed host-safe bound. */
     fun shutdown() {
-        if (!accepting.getAndSet(false)) {
+        // Flip accepting under queueLock so no concurrent producer can slip into queue after flush().
+        val shouldShutdown = queueLock.withLock {
+            accepting.getAndSet(false)
+        }
+        if (!shouldShutdown) {
             return
         }
         flush(SHUTDOWN_TIMEOUT_MS)
@@ -272,55 +285,97 @@ internal class DiagnosticRecorder(
         }
     }
 
-    /** Offers one entry to the bounded writer queue with ERROR preference. */
+    /** Offers one entry to the bounded writer queue with atomic ERROR preference. */
     private fun enqueue(entry: SizedEntry) {
-        if (entry.encodedBytes > config.maxFileBytes) {
-            // A single record larger than one segment can never satisfy the store's hard bound, so it is
-            // counted as a loss instead of being written into a fresh segment that exceeds maxFileBytes.
+        if (entry.encodedBytes > config.maxFileBytes || entry.encodedBytes > config.writerQueueByteLimit) {
+            // A single record larger than one segment or the writer queue budget can never be admitted;
+            // reject before touching existing queued entries.
             droppedRecords.incrementAndGet()
             return
         }
-        if (offerQueued(entry)) {
-            return
-        }
-        if (entry.entry.level == DiagnosticLevel.ERROR) {
-            val evicted = queueLock.withLock {
-                val candidate = queue.firstOrNull { queued -> queued.entry.level != DiagnosticLevel.ERROR }
-                if (candidate != null && queue.remove(candidate)) {
-                    queueBytes.addAndGet(-candidate.encodedBytes)
-                    candidate
-                } else {
-                    null
-                }
-            }
-            if (evicted != null) {
-                // The evicted queued record had already contributed to pendingWrites.
-                droppedRecords.incrementAndGet()
-                settlePendingWrite()
-            }
-            if (offerQueued(entry)) {
-                return
+        var evictedCount = 0
+        val admitted = queueLock.withLock {
+            if (!accepting.get()) {
+                false
+            } else if (offerLocked(entry)) {
+                true
+            } else if (entry.entry.level == DiagnosticLevel.ERROR) {
+                evictedCount = evictNonErrorForLocked(entry)
+                evictedCount > 0 && offerLocked(entry)
+            } else {
+                false
             }
         }
-        droppedRecords.incrementAndGet()
+        if (evictedCount > 0) {
+            // Evicted queued records had already contributed to pendingWrites.
+            droppedRecords.addAndGet(evictedCount.toLong())
+            settlePendingWrites(evictedCount)
+        }
+        if (!admitted) {
+            droppedRecords.incrementAndGet()
+        }
     }
 
-    /** Offers a sized record only when both count and byte bounds admit it. */
-    private fun offerQueued(entry: SizedEntry): Boolean {
-        queueLock.withLock {
-            if (entry.encodedBytes > config.writerQueueByteLimit ||
-                queueBytes.get() + entry.encodedBytes > config.writerQueueByteLimit
-            ) {
-                return false
+    /** Offers a sized record under [queueLock] only when both count and byte bounds admit it. */
+    private fun offerLocked(entry: SizedEntry): Boolean {
+        if (queueBytes.get() + entry.encodedBytes > config.writerQueueByteLimit) {
+            return false
+        }
+        if (!queue.offer(entry)) {
+            return false
+        }
+        queueBytes.addAndGet(entry.encodedBytes)
+        pendingWrites.incrementAndGet()
+        // Wake the background writer immediately without periodic idle polling.
+        queueAvailable.signal()
+        return true
+    }
+
+    /**
+     * Evicts the minimum oldest non-ERROR entries needed to admit [incoming] under [queueLock].
+     * Leaves the queue untouched if insufficient non-ERROR capacity exists.
+     */
+    private fun evictNonErrorForLocked(incoming: SizedEntry): Int {
+        val needSlot = queue.remainingCapacity() == 0
+        val bytesNeeded = (queueBytes.get() + incoming.encodedBytes - config.writerQueueByteLimit)
+            .coerceAtLeast(0L)
+        if (!needSlot && bytesNeeded == 0L) {
+            return 0
+        }
+        val victims = ArrayList<SizedEntry>()
+        var freedBytes = 0L
+        for (queued in queue) {
+            if (queued.entry.level == DiagnosticLevel.ERROR) {
+                continue
             }
-            if (!queue.offer(entry)) {
-                return false
+            victims += queued
+            freedBytes += queued.encodedBytes
+            if ((!needSlot || victims.isNotEmpty()) && freedBytes >= bytesNeeded) {
+                break
             }
-            queueBytes.addAndGet(entry.encodedBytes)
-            pendingWrites.incrementAndGet()
-            // Wake the background writer immediately without periodic idle polling.
-            queueAvailable.signal()
-            return true
+        }
+        if ((needSlot && victims.isEmpty()) || freedBytes < bytesNeeded) {
+            return 0
+        }
+        var removed = 0
+        for (victim in victims) {
+            if (queue.remove(victim)) {
+                queueBytes.addAndGet(-victim.encodedBytes)
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /** Removes all currently queued entries under [queueLock] and resets queued byte accounting. */
+    private fun drainQueuedLocked(): Int {
+        return queueLock.withLock {
+            var count = 0
+            while (queue.poll() != null) {
+                count++
+            }
+            queueBytes.set(0L)
+            count
         }
     }
 
@@ -328,6 +383,15 @@ internal class DiagnosticRecorder(
     private fun writerLoop() {
         while (running.get() || queue.isNotEmpty()) {
             waitForFileRetry()
+            // Do not hammer a failing filesystem during shutdown cooldown; drop remaining queue cleanly.
+            if (!running.get() && nextFileRetryAtMs.get() > clockMs()) {
+                val dropped = drainQueuedLocked()
+                if (dropped > 0) {
+                    droppedRecords.addAndGet(dropped.toLong())
+                    settlePendingWrites(dropped)
+                }
+                break
+            }
             val sizedEntry = pollQueued()
             if (sizedEntry == null) {
                 continue
@@ -429,7 +493,15 @@ internal class DiagnosticRecorder(
 
     /** Marks one accepted queue record as written, failed, skipped, or evicted. */
     private fun settlePendingWrite() {
-        pendingWrites.decrementAndGet()
+        settlePendingWrites(1)
+    }
+
+    /** Marks [count] accepted queue records as settled and wakes flush waiters. */
+    private fun settlePendingWrites(count: Int) {
+        if (count <= 0) {
+            return
+        }
+        pendingWrites.addAndGet(-count.toLong())
         pendingLock.withLock { pendingSettled.signalAll() }
     }
 

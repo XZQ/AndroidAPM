@@ -62,7 +62,7 @@ class EventDbMigrationTest {
 
         val store = SQLiteEventStore(EventDbHelper(context, databaseName))
 
-        // 迁移后 claim 排序索引存在且行完整保留
+        // 迁移后 claim 排序索引存在、冗余 availability 索引已移除且行完整保留
         EventDbHelper(context, databaseName).readableDatabase.use { database ->
             val indexCursor = database.rawQuery(
                 "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
@@ -71,10 +71,58 @@ class EventDbMigrationTest {
             indexCursor.use { cursor ->
                 assertTrue("claim order index must exist after migration", cursor.moveToFirst())
             }
+            val legacyIndexCursor = database.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+                arrayOf(UNUSED_AVAILABILITY_INDEX_NAME)
+            )
+            legacyIndexCursor.use { cursor ->
+                assertFalse("unused availability index must be dropped by v5 migration", cursor.moveToFirst())
+            }
         }
         val claimed = store.claimPending("worker-v4", 2, 1_000L, 500L)
         assertEquals(listOf("high", "low"), claimed.map { it.event.name })
         assertEquals(2, store.pendingCount())
+        store.close()
+    }
+
+    /** Version 4 rows survive the version 5 migration while dropping the unused lease-expiry index. */
+    @Test
+    fun `version four rows migrate to version five dropping unused availability index`() {
+        val context = RuntimeEnvironment.getApplication()
+        val databaseName = "migration-v5-${System.nanoTime()}.db"
+        val databaseFile = context.getDatabasePath(databaseName)
+        databaseFile.parentFile?.mkdirs()
+        val encodedHigh = com.apm.model.ApmEventCodec.encode(highPriorityEvent)
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
+            database.execSQL(VERSION_THREE_TABLE)
+            database.execSQL(VERSION_THREE_PRIORITY_INDEX)
+            database.execSQL(VERSION_THREE_EVENT_ID_INDEX)
+            database.execSQL(VERSION_THREE_AVAILABILITY_INDEX)
+            database.execSQL("CREATE INDEX $CLAIM_ORDER_INDEX_NAME ON events(priority DESC, timestamp ASC)")
+            database.insert("events", null, versionThreeRow(encodedHigh, highPriorityEvent))
+            database.version = VERSION_FOUR
+        }
+
+        val store = SQLiteEventStore(EventDbHelper(context, databaseName))
+        EventDbHelper(context, databaseName).readableDatabase.use { database ->
+            assertEquals(5, database.version)
+            val unusedCursor = database.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+                arrayOf(UNUSED_AVAILABILITY_INDEX_NAME)
+            )
+            unusedCursor.use { cursor ->
+                assertFalse("unused availability index must be removed in v5", cursor.moveToFirst())
+            }
+            val claimCursor = database.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+                arrayOf(CLAIM_ORDER_INDEX_NAME)
+            )
+            claimCursor.use { cursor ->
+                assertTrue("claim order index must remain in v5", cursor.moveToFirst())
+            }
+        }
+        val claimed = store.claimPending("worker-v5", 1, 1_000L, 500L)
+        assertEquals(listOf("high"), claimed.map { it.event.name })
         store.close()
     }
 
@@ -147,6 +195,9 @@ class EventDbMigrationTest {
         /** Schema version immediately before the claim-order index migration. */
         private const val VERSION_THREE = 3
 
+        /** Schema version immediately before removing the unused lease-expiry index. */
+        private const val VERSION_FOUR = 4
+
         /** Exact schema-version-3 table definition including lease columns. */
         private const val VERSION_THREE_TABLE = """
             CREATE TABLE events (
@@ -179,6 +230,9 @@ class EventDbMigrationTest {
 
         /** Claim-order index introduced by schema version 4. */
         private const val CLAIM_ORDER_INDEX_NAME = "idx_priority_desc_ts"
+
+        /** Redundant availability index removed by schema version 5. */
+        private const val UNUSED_AVAILABILITY_INDEX_NAME = "idx_lease_expiry_priority_ts"
 
         /** Migration fixture: older LOW event claimed after the newer HIGH one. */
         private val lowPriorityEvent = com.apm.model.ApmEvent(

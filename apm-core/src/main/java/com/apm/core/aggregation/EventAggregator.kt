@@ -69,17 +69,31 @@ class EventAggregator(
      * @return 需要上报的事件列表（可能是原始事件、聚合后的事件、或空列表）
      */
     @Synchronized
-    fun process(event: ApmEvent): List<ApmEvent> {
+    fun process(event: ApmEvent): List<ApmEvent> = processInternal(event, alreadyFrozen = false)
+
+    /**
+     * 内部快速入口：供已在异步边界完成快照冻结的 [com.apm.core.ApmDispatcher] 复用，
+     * 避免对同一已冻结事件重复拷贝三张 map。
+     *
+     * @param event 已冻结所有权的事件
+     * @return 需要上报的事件列表
+     */
+    @Synchronized
+    internal fun processFrozen(event: ApmEvent): List<ApmEvent> =
+        processInternal(event, alreadyFrozen = true)
+
+    /** 按事件类型分发到指标聚合或告警去重。 */
+    private fun processInternal(event: ApmEvent, alreadyFrozen: Boolean): List<ApmEvent> {
         if (!enabled) {
             return listOf(event)
         }
 
         return when (event.kind) {
             // METRIC 事件进入聚合桶
-            ApmEventKind.METRIC -> aggregateMetric(event)
+            ApmEventKind.METRIC -> aggregateMetric(event, alreadyFrozen)
 
             // ALERT 事件做栈指纹去重
-            ApmEventKind.ALERT -> deduplicateAlert(event)
+            ApmEventKind.ALERT -> deduplicateAlert(event, alreadyFrozen)
 
             // FILE 事件不聚合，直接上报
             ApmEventKind.FILE -> listOf(event)
@@ -142,26 +156,42 @@ class EventAggregator(
      * 处理 METRIC 事件聚合。
      * 如果窗口未满，吞入事件返回空列表；如果窗口到期，输出聚合结果。
      */
-    private fun aggregateMetric(event: ApmEvent): List<ApmEvent> {
+    private fun aggregateMetric(event: ApmEvent, alreadyFrozen: Boolean): List<ApmEvent> {
         // Large/high-cardinality dimensions and non-numeric events remain ordinary telemetry.
         // This prevents both silent loss of text-only metrics and unbounded retained templates.
-        val template = snapshotEvent(event)
+        val template = if (alreadyFrozen) event else snapshotEvent(event)
         if (ApmEventSizeEstimator.estimate(template) > MAX_AGGREGATION_EVENT_BYTES ||
             template.fields.size > MAX_AGGREGATION_FIELDS
         ) return listOf(event)
-        val numericFields = template.fields.filter { (key, value) ->
-            !fieldClassifier.isSensitiveFieldName(key) && numericMetricValue(value) != null
-        }.keys
-        if (numericFields.isEmpty()) return listOf(event)
-        val dimensions = template.fields.filterKeys { it !in numericFields }
+        // 单趟拆分数值字段与维度字段，避免 filter + keys + filterKeys 的多次中间集合分配
+        var numericFields: LinkedHashSet<String>? = null
+        var mutableDimensions: LinkedHashMap<String, Any?>? = null
+        for ((key, value) in template.fields) {
+            if (!fieldClassifier.isSensitiveFieldName(key) && numericMetricValue(value) != null) {
+                (numericFields ?: LinkedHashSet<String>(template.fields.size).also { numericFields = it }).add(key)
+            } else {
+                (mutableDimensions ?: LinkedHashMap<String, Any?>().also { mutableDimensions = it })[key] = value
+            }
+        }
+        val resolvedNumericFields = numericFields ?: return listOf(event)
+        val dimensions: Map<String, Any?> = mutableDimensions ?: emptyMap()
         // Numeric-only streams allocate no generated-name list; only matching dimension suffixes
         // need a prefix lookup to prove that an output statistic would collide.
-        if (dimensions.keys.any { key ->
-                key in AggregationFieldNames.WINDOW_FIELD_NAMES || AggregationFieldNames.STAT_SUFFIXES.any { suffix ->
-                    key.endsWith(suffix) && key.dropLast(suffix.length) in numericFields
+        if (mutableDimensions != null) {
+            for (key in mutableDimensions.keys) {
+                if (key in AggregationFieldNames.WINDOW_FIELD_NAMES) {
+                    return listOf(event)
                 }
-            }) return listOf(event)
-        val bucketKey = AggregationKey(template, dimensions, numericFields)
+                for (suffix in AggregationFieldNames.STAT_SUFFIXES) {
+                    if (key.endsWith(suffix) &&
+                        key.substring(0, key.length - suffix.length) in resolvedNumericFields
+                    ) {
+                        return listOf(event)
+                    }
+                }
+            }
+        }
+        val bucketKey = AggregationKey(template, dimensions, resolvedNumericFields)
         val nowElapsedMs = ApmClock.monotonicTimeMillis()
         val nowTimestampMs = ApmClock.wallTimeMillis()
         // 常见路径是事件被吞入桶且无桶到期，惰性分配避免每事件一次 ArrayList
@@ -172,8 +202,19 @@ class EventAggregator(
             target += aggregated
         }
 
-        // 获取或创建聚合桶
+        // 获取或创建聚合桶：若已有桶已超过窗口时长，先刷出旧桶再为当前事件开启新窗口，
+        // 与 deduplicateAlert 保持一致，避免跨窗事件被并入过期桶导致窗口时长失真。
         var bucket = buckets[bucketKey]
+        if (bucket != null && windowMs > 0L && nowElapsedMs - bucket.windowStartElapsedMs >= windowMs) {
+            buckets.remove(bucketKey)
+            if (bucket.eventCount > 0) {
+                if (!skipDebugLogs) {
+                    logger?.d("Aggregation window expired: ${bucket.eventCount} events")
+                }
+                emitAggregated(bucket.toEvent(nowTimestampMs))
+            }
+            bucket = null
+        }
         if (bucket == null) {
             if (buckets.size >= maxBuckets.coerceAtLeast(1)) {
                 val eldest = buckets.entries.firstOrNull()
@@ -196,11 +237,10 @@ class EventAggregator(
         }
 
         // 将事件的数值字段加入桶
-        bucket.addSample(template.fields, numericFields)
+        bucket.addSample(template.fields, resolvedNumericFields)
 
-        // 检查窗口是否到期
+        // 零窗口或立即到期场景下输出当前桶
         if (nowElapsedMs - bucket.windowStartElapsedMs >= windowMs) {
-            // 窗口到期，输出聚合结果
             buckets.remove(bucketKey)
             if (bucket.eventCount > 0) {
                 if (!skipDebugLogs) {
@@ -215,8 +255,8 @@ class EventAggregator(
     }
 
     /** Delivers first occurrence immediately and retains only an unsent duplicate delta. */
-    private fun deduplicateAlert(event: ApmEvent): List<ApmEvent> {
-        val template = snapshotEvent(event)
+    private fun deduplicateAlert(event: ApmEvent, alreadyFrozen: Boolean): List<ApmEvent> {
+        val template = if (alreadyFrozen) event else snapshotEvent(event)
         if (ApmEventSizeEstimator.estimate(template) > MAX_AGGREGATION_EVENT_BYTES ||
             template.fields.keys.any { it in AggregationFieldNames.WINDOW_FIELD_NAMES } ||
             template.extras.keys.any { it in ALERT_RESERVED_EXTRAS }
@@ -404,9 +444,6 @@ private class AggregationBucket(
         for (key in numericFields) {
             val value = fields[key]
             val numericValue = numericMetricValue(value) ?: continue
-            if (this.fields.size >= MAX_FIELDS_PER_BUCKET && key !in this.fields) {
-                continue
-            }
             this.fields.getOrPut(key) {
                 NumericAccumulator(maxSamplesPerField.coerceAtLeast(1))
             }.add(numericValue)
@@ -446,11 +483,6 @@ private class AggregationBucket(
             fields = template.fields + aggregate.fields
         )
         return template.occurrence?.let(result::withOccurrenceContext) ?: result
-    }
-
-    companion object {
-        /** Hard bound for distinct numeric field names in one bucket. */
-        private const val MAX_FIELDS_PER_BUCKET = 64
     }
 }
 

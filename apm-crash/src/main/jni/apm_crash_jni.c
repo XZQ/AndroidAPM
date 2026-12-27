@@ -113,29 +113,42 @@ static const char *get_signal_name(int sig) {
  * @param buf_len 缓冲区长度
  */
 static void get_current_thread_name(char *buf, size_t buf_len) {
-    /* Android 使用 prctl 获取线程名 */
-    if (prctl(PR_GET_NAME, buf, 0, 0, 0) == 0 && buf[0] != '\0') {
+    if (buf == NULL || buf_len == 0) {
         return;
     }
+    buf[0] = '\0';
+    /* Android 使用 prctl 获取线程名 */
+    if (prctl(PR_GET_NAME, buf, 0, 0, 0) != 0 || buf[0] == '\0') {
+        /* 降级：读取 /proc/self/task/<tid>/comm */
+        char comm_path[128];
+        pid_t tid = gettid();
+        snprintf(comm_path, sizeof(comm_path), "/proc/self/task/%d/comm", tid);
 
-    /* 降级：读取 /proc/self/task/<tid>/comm */
-    char comm_path[128];
-    pid_t tid = gettid();
-    snprintf(comm_path, sizeof(comm_path), "/proc/self/task/%d/comm", tid);
-
-    FILE *fp = fopen(comm_path, "r");
-    if (fp != NULL) {
-        if (fgets(buf, (int)buf_len, fp) != NULL) {
-            /* 去除末尾换行符 */
-            size_t len = strlen(buf);
-            if (len > 0 && buf[len - 1] == '\n') {
-                buf[len - 1] = '\0';
+        int read_ok = 0;
+        FILE *fp = fopen(comm_path, "r");
+        if (fp != NULL) {
+            if (fgets(buf, (int)buf_len, fp) != NULL && buf[0] != '\0') {
+                /* 去除末尾换行符 */
+                size_t len = strlen(buf);
+                if (len > 0 && buf[len - 1] == '\n') {
+                    buf[len - 1] = '\0';
+                }
+                read_ok = buf[0] != '\0';
             }
+            fclose(fp);
         }
-        fclose(fp);
-    } else {
-        /* 文件读取也失败，使用默认名 */
-        snprintf(buf, buf_len, "tid_%d", tid);
+        if (!read_ok) {
+            /* 文件读取也失败，使用默认名 */
+            snprintf(buf, buf_len, "tid_%d", tid);
+        }
+    }
+    /* Ensure strictly valid ASCII before passing to JNI NewStringUTF (Modified UTF-8). */
+    buf[buf_len - 1] = '\0';
+    for (size_t i = 0; buf[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        if (c < 0x20 || c > 0x7E) {
+            buf[i] = '?';
+        }
     }
 }
 
@@ -250,12 +263,20 @@ static void native_crash_signal_handler(int sig, siginfo_t *info, void *ucontext
     /* 调用 Java 层回调方法 */
     if (env != NULL) {
         jstring j_thread_name = (*env)->NewStringUTF(env, thread_name);
-        jstring j_backtrace = (*env)->NewStringUTF(env, backtrace_str);
-        jstring j_fault_addr = (*env)->NewStringUTF(env, fault_addr_str);
-
-        (*env)->CallStaticVoidMethod(env, s_crash_monitor_class,
-            s_log_native_crash_method,
-            sig, j_thread_name, j_backtrace, j_fault_addr);
+        jstring j_backtrace = NULL;
+        jstring j_fault_addr = NULL;
+        if (j_thread_name != NULL && !(*env)->ExceptionCheck(env)) {
+            j_backtrace = (*env)->NewStringUTF(env, backtrace_str);
+        }
+        if (j_backtrace != NULL && !(*env)->ExceptionCheck(env)) {
+            j_fault_addr = (*env)->NewStringUTF(env, fault_addr_str);
+        }
+        if (j_thread_name != NULL && j_backtrace != NULL && j_fault_addr != NULL &&
+            !(*env)->ExceptionCheck(env)) {
+            (*env)->CallStaticVoidMethod(env, s_crash_monitor_class,
+                s_log_native_crash_method,
+                sig, j_thread_name, j_backtrace, j_fault_addr);
+        }
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
         }
@@ -272,19 +293,46 @@ static void native_crash_signal_handler(int sig, siginfo_t *info, void *ucontext
     }
 
 restore_and_reraise:
-    /* 恢复原始信号处理器 */
+    /* Chain directly to any previous custom handler (e.g. debuggerd / Breakpad) with original
+       siginfo_t and ucontext intact, keeping APM's handler installed if the previous handler recovers. */
     if (signal_index >= 0) {
-        sigaction(sig, &s_old_handlers[signal_index], NULL);
+        struct sigaction old_sa = s_old_handlers[signal_index];
+        if ((old_sa.sa_flags & SA_SIGINFO) != 0 && old_sa.sa_sigaction != NULL) {
+            s_handling_signal = 0;
+            old_sa.sa_sigaction(sig, info, ucontext);
+            return;
+        }
+        if ((old_sa.sa_flags & SA_SIGINFO) == 0 &&
+            old_sa.sa_handler != SIG_DFL &&
+            old_sa.sa_handler != SIG_IGN) {
+            s_handling_signal = 0;
+            old_sa.sa_handler(sig);
+            return;
+        }
+        if ((old_sa.sa_flags & SA_SIGINFO) == 0 && old_sa.sa_handler == SIG_IGN) {
+            s_handling_signal = 0;
+            return;
+        }
+        sigaction(sig, &old_sa, NULL);
     } else {
         signal(sig, SIG_DFL);
     }
 
-    /* 重新发送信号，让系统默认处理器产生 core dump / tombstone */
-    raise(sig);
-
-    /* 恢复的宿主处理器可能选择恢复执行而不是终止进程；此时必须清除重入标志，
-     * 否则后续致命信号会走 SIG_DFL 分支，绕过宿主处理器与本采集链路。 */
     s_handling_signal = 0;
+
+    /* For genuine synchronous hardware faults with SIG_DFL, returning re-executes the faulting
+       instruction so the kernel delivers intact siginfo_t/si_addr to debuggerd/tombstoned.
+       For software-raised signals (SIGABRT/SIGSTKFLT or kill/tkill), unblock sig before raise(). */
+    if ((sig == SIGSEGV || sig == SIGBUS || sig == SIGFPE) &&
+        info != NULL && info->si_code > 0) {
+        return;
+    }
+
+    sigset_t unblock_set;
+    sigemptyset(&unblock_set);
+    sigaddset(&unblock_set, sig);
+    sigprocmask(SIG_UNBLOCK, &unblock_set, NULL);
+    raise(sig);
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,6 +1,6 @@
 # Android APM 项目文档
 
-> 文档同步：2026-12-19｜27 个构建单元｜170 个主源码文件（165 Kotlin + 4 C + 1 proto）｜132 个测试/benchmark 文件
+> 文档同步：2026-12-27｜27 个构建单元｜171 个主源码文件（166 Kotlin + 4 C + 1 proto）｜132 个测试/benchmark 文件
 
 ## 一、项目结论
 
@@ -14,7 +14,7 @@ monitor module
   -> priority-aware bounded queue (2048 events / 8 MiB estimated retained bytes; default 75% high-water / 50% per-module NORMAL/LOW share)
   -> signed dynamic sampling / PII before optional aggregation / dynamic rate limit / PII for direct events
   -> appendBatch (up to 32)
-  -> SQLite durable outbox v4 (50,000 rows / 64 MiB live payload, 256 KiB per event, unique eventId; v4 additive claim-order index)
+  -> SQLite durable outbox v5 (50,000 rows / 64 MiB live payload, 256 KiB per event, unique eventId; v4 claim-order index, v5 drops unused lease-expiry index)
   -> claim(owner, lease, expiry) -> PersistentUploadWorker
   -> batch/custom uploader
   -> integrator-owned collector
@@ -26,7 +26,7 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 
 按日期的功能和构建变更见 [变更历史](CHANGELOG.md)。依赖排查、历史测试和真机证据见 [历史验证记录](HISTORICAL_VERIFICATION.md)。
 
-2026-12-19 第二轮全仓审查修复（公开 ABI 零变化）：修复 `consumer-rules.pro` 对 `NativeIoHook.onNativeIoEvent` 的 keep 规则误写为 `public`（字节码中为 private static，R8 压缩宿主会移除该唯一 JNI 入口并让 native IO hook 静默降级）；修复 `ProcessModuleFilter.filterModulesForProcess` 弃用提示的 `ReplaceWith` 引用不存在变量且参数顺序错误；`RetryingApmUploader` 构造时快速失败校验 `batchSize`/`flushIntervalMs`；`StackSamplingProfiler` 结果回调移到监视器之外；同意撤回后的同步 IPC 写入按 `CONSENT_REVOKED` 归因；strict init 的 occurrence 校验改为直接复用 `ProtobufSerializer.validateOccurrence`（消除逐条手抄的重复契约）；`MAX_OCCURRENCE_NATIVE_FRAMES` 收敛为 apm-model 单一常量；`ApmSpan.setError`/`timeout` 经 `setAttribute` 遵守属性上限；移除 `LaunchModule` 两个无效果字段、`NativeCrashMonitor` 未使用常量与 `OtelEventBridge` 空 FILE 分支；`DiagnosticArchiveExporter` 的 SDK 版本改引用 `ApmWireProtocol.SDK_VERSION`，并新增发布门禁校验三处版本声明一致；纠正 12 处与代码相悖的 KDoc（trace 超时语义、launch 首帧实现方式、ANR 严重级别、OTel Gauge、Battery 非自动 Hook、network 状态码、Memory 默认值常量等）。逐项证据见 [历史验证记录](HISTORICAL_VERIFICATION.md) 同日条目。
+2026-12-27 第五轮全仓审查修复与 12 项待审最佳实操收口（公开 ABI 零变化）：并行通读全部 27 个构建单元、Native C/JNI、Python 门禁与 40 份文档后集中修复高确信缺陷与全部 12 项深度改进——包括 `SdkHealthReport` 保留 `outboxQueueSize`、子进程轻量 IPC 转发与进程内 `PROCESS_BUDGET_LOCK`、单事件 uploader 局部批失败精确 ACK/释放、`ApmEvent.equals`/`hashCode` 纳入 `occurrence`、SQLite schema v5 移除冗余 `idx_lease_expiry_priority_ts`、`apm_dumper_jni.c` fork dump fail-closed 回退直接 dump、`apm-sample-app` zero-SDK 对照组排除 ASM 插桩与防崩溃、`ApmEventListener` 共享实例与单一 `slowThresholdMs` 门控、`BatteryModule` 有界边沿告警、`NativeIoHook` 按流计次重复读/`largeBufferSize` 一致生效/O(1) 会话淘汰与 `operation` 规范键、`OtelEventBridge.toLogData` 补齐 `collectorEndpoint` 与 `globalContext`、`ResourceWaterfall` 忽略大小写解析 `Content-Length` 并上报状态/大小、`LaunchModule` 省略未记录边界的重复分阶段与非重叠 `content_provider` 瓶颈归因、`EventAggregator`/`DynamicEventPolicy` 热路径降分配、`RenderModule` 上报 `timestamp`、`ApmClassTransformer` 修正 `visitTryCatchBlock` 顺序/内部类边界与弃用遗留 jar/dir 方法，以及构建/CI（`--rerun` 任务级重跑）/schema-v3 原始样本强制对账/文档 `#anchor` 锚点校验。逐项清单与证据见 [变更历史](CHANGELOG.md) 和 [历史验证记录](HISTORICAL_VERIFICATION.md) 同日条目。
 
 ## 二、事实源与接手顺序
 
@@ -60,7 +60,7 @@ Crash/ANR 关键事件通过 `Apm.emitCriticalSync` 绕过共享队列、采样�
 | root Gradle subproject | 25 |
 | included build | 2：`apm-plugin`、`build-logic` |
 | 总构建单元 | 27 |
-| 主源码 | 170：165 Kotlin + 4 C + 1 proto |
+| 主源码 | 171：166 Kotlin + 4 C + 1 proto |
 | 测试/benchmark 源文件 | 132（Gradle 的 `src/test` 与 `src/androidTest`，另有 5 个 Python 测试文件） |
 | Kotlin | 2.2.21 |
 | AGP | 9.5.2 |
@@ -154,9 +154,9 @@ worker 单轮 drain 最多 32 条：
 
 1. 解析 lazy event
 2. 签名动态采样；按全局→模块→事件覆盖，ERROR/FATAL 绕过
-3. 可选聚合
+3. 开启聚合时先 PII 脱敏再聚合（聚合结果经 `preAggregated=true` 进入后续限流，避免二次脱敏/聚合）
 4. 动态 rate limit；按全局→模块→事件覆盖，ERROR/FATAL 绕过
-5. PII 脱敏（默认启用；仅 compatibility 可显式关闭，strict 禁止）
+5. 未开启聚合的直接事件在此执行 PII 脱敏（默认启用；仅 compatibility 可显式关闭，strict 禁止）
 6. `appendBatch` 单事务落盘
 7. 唤醒 persistent uploader
 
@@ -170,7 +170,7 @@ worker 单轮 drain 最多 32 条：
 
 默认 `SQLiteEventStore`：
 
-- schema v4，v2/v3 均通过 additive migration 保留全部 pending 行（v2 补 `legacy-<rowId>`，v3 只加 claim 排序索引 `idx_priority_desc_ts`，支撑 `priority DESC, timestamp ASC` 的 claim/read 排序）；WAL 通过 `setWriteAheadLoggingEnabled(true)` 开启
+- schema v5，v2→v3、v3→v4 与 v4→v5 迁移均保留全部 pending 行（v2→v3 补 `legacy-<rowId>`，v3→v4 增补 claim 排序索引 `idx_priority_desc_ts`，v4→v5 移除无法被 `claimPending` 利用的冗余 `idx_lease_expiry_priority_ts` 索引）；WAL 通过 `setWriteAheadLoggingEnabled(true)` 开启
 - 默认容量同时受 50,000 行与 64 MiB 活跃 payload 逻辑预算约束；逻辑预算不等于 SQLite page/WAL 物理文件大小
 - 默认单事件 durable payload 软上限 256 KiB；编码/超限失败只拒绝该事件，同批有效事件仍在一个事务中落盘
 - 批量事务写入
@@ -240,7 +240,7 @@ SDK 自诊断与普通 APM 事件是两个故障域：`ApmLogger` 继续输出 L
 | `serializationFormat` | `LINE_PROTOCOL` | compatibility 保留 legacy；strict built-in HTTP 要求 `PROTOBUF_ENVELOPE_V3` |
 | V3 occurrence | 无 | strict built-in HTTP 由三参数 `Apm.init` 提供完整 release/build/variant/installation snapshot；自动 Provider 不支持 |
 | `resourceContext` | 空 | fixed service/version/environment/anonymous installation；strict built-in HTTP（V3）必填 |
-| `maxUploadBatchBytes` | 1048576 | V2 gzip 前 envelope 预算；绝对上限 4 MiB，实际编码拆批 |
+| `maxUploadBatchBytes` | 1048576 | V2/V3 gzip 前 envelope 预算；绝对上限 4 MiB，实际编码拆批 |
 | `storageType` | `SQLITE` | durable outbox |
 | `maxEventPayloadBytes` | 262144 | 单事件 durable payload 软上限，超限单独拒绝 |
 | `maxStoredPayloadBytes` | 67108864 | 活跃 payload 逻辑预算，不含 SQLite page/WAL 开销 |
@@ -284,14 +284,13 @@ Android Studio 同步会解析依赖的 Javadoc 和示例源码，这些文件�
 
 ## 十二、测试策略
 
-132 个测试/benchmark 文件（1023 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 61 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/无锁占用释放与有界并发准入回归/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、4xx 安全 JSON 错误码提取、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口与缺失 `libxhook.so` 预期降级、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
+132 个测试/benchmark 文件（1039 个 JUnit 用例 + 1 个 UiAutomator 场景驱动器，另加 5 个 Python 测试文件共 63 项检查）覆盖 strict profile/consent/活动与冷启动撤回、V2/V3 typed/resource/batch identity/byte split/exact ACK、V3 occurrence/native identity（含 trim 校验）与 V2 semantic-smuggling 拒绝、critical priority promotion 与子进程发射自监控计数、Crash 委托/fatal 边界、ANR 同步 hand-off 与原因分类（含 BINDER 先于 CPU 顺序回归）、慢方法 Looper 合并看门狗阻塞期现场抓栈与采样触发、IPC store 故障保留与重试、SQLite 关闭重开恢复、配置默认值、事件 identity/typed codec v1-v4/legacy Protobuf、dispatcher 单事件故障隔离/fatal 边界/条数与字节准入/无锁占用释放与有界并发准入回归/多 victim 优先级淘汰/混合优先级 FIFO 语义/单模块高水位隔离与关闭开关/固定阶段延迟直方图、IPC pending/event/file/directory 字节预算与单一周期 writer、drop reason/priority/UNATTRIBUTED 归因、业务上下文和直接事件异步快照、单调 duration/expiry/dedup/rate-limit 与 epoch collector 时间、签名配置 canonical JSON/Ed25519/HTTP/ETag/LKG/过期/rollback/equivocation、动态 kill switch/采样/限流/百分比灰度分桶/endpoint/短期 Header、4xx 安全 JSON 错误码提取、PII、聚合/指纹、durable outbox migration/lease/concurrency/固定种子状态机、uploader worker/scheduler 线程命名、daemon 与后台优先级、GC 分配/回收窗口、IO 吞吐窗口与缺失 `libxhook.so` 预期降级、SQLite QueryPlan gate/现代 SCAN 解析、SDK 诊断脱敏/JSONL/滚动/导出失败数据化/并发降级、宿主接入 registry 五态/并发/会话重置/late callback、Provider 自动初始化/no-op/错误隔离、Memory Reporter/OOM/Hprof 截断输入/ViewModel 引用/真实采样、Network 请求分类/聚合/phase 截断/HttpURLConnection 异常语义、JNI 静态绑定契约、ASM 正常/异常出口、Binder/线程池/WebView、FPS 实际 interval 定义与 FrameMetrics primitive rolling accumulator 核心计算、三个 AndroidX Microbenchmark 类、发布候选缺失/篡改/ZIP traversal/签名策略，以及 microbenchmark/device-soak/device-lab host gate 的通过、解析、聚合、时长、重启、功耗、超限、emulator、lane/profile 完整性、OEM/reset 多样性和 provenance 一致性分支。
 
 测试通过不能代替以下验证：
 
 - 真机 Native 行为与符号化
 - 真机真正执行进程被杀/断电/磁盘满场景
-- 物理设备 `24h` / `72h` 与长稳功耗、热和磁盘验收
-- 真机跑满 24/72 小时的功耗、内存、离线和重启结果
+- 物理设备 `24h` / `72h` 长稳功耗、内存、热、磁盘、离线与重启验收
 - 多 OEM/Android 版本兼容
 - 生产 PostgreSQL/TLS Collector 的并发、commit uncertainty 与 ACK 丢失故障注入
 

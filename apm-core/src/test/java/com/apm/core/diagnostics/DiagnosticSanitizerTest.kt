@@ -68,6 +68,19 @@ class DiagnosticSanitizerTest {
             .forEach { secret -> assertFalse(output.contains(secret)) }
     }
 
+    /** Quoted multi-word secrets and URL-encoded Base64/JWT payloads must not leak trailing segments. */
+    @Test
+    fun `quoted multi-word and percent-encoded secrets are completely redacted`() {
+        val input = "{\"password\": \"my secret passphrase\", \"secret\": \"a,b;c&d\"} " +
+            "token%3Dabc%2Fdef%2Bghi%3D%3D%26next%3D1"
+
+        val output = DiagnosticSanitizer.sanitizeMessage(input)
+
+        listOf("my", "passphrase", "a,b", "c&d", "abc", "def", "ghi")
+            .forEach { leaked -> assertFalse("leaked $leaked in $output", output.contains(leaked)) }
+        assertTrue(output.contains("%26next%3D1"))
+    }
+
     /** Exception stacks must be bounded and deterministically fingerprinted. */
     @Test
     fun `throwable stack is bounded and hash is stable`() {

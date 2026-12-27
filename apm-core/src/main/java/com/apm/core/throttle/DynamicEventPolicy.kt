@@ -3,6 +3,7 @@ package com.apm.core.throttle
 import com.apm.model.ApmEvent
 import com.apm.model.ApmSeverity
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Resolves verified dynamic sampling and rate-limit policy for one event.
@@ -18,15 +19,21 @@ internal class DynamicEventPolicy(
 ) {
 
     /**
-     * Bounded memo of the six interpolated config keys for one (module, name) stream. The same
-     * streams arrive on every event, so the cache removes all per-event string interpolation from
-     * the dispatcher worker while leaving provider lookups and resolved values unchanged.
+     * Bounded two-level memo (module → name → six precomputed keys). Eliminates per-event
+     * StringBuilder/String cache-key allocation and any separator-collision edge case on cache hits.
      */
-    private val eventKeys = ConcurrentHashMap<String, EventPolicyKeys>()
+    private val eventKeysByModule = ConcurrentHashMap<String, ConcurrentHashMap<String, EventPolicyKeys>>()
+
+    /** Total cached (module, name) entries across all module buckets. */
+    private val cachedKeyCount = AtomicInteger(0)
 
     /** Returns whether one event is retained by deterministic event-id sampling. */
     fun shouldSample(event: ApmEvent): Boolean {
         if (event.severity == ApmSeverity.ERROR || event.severity == ApmSeverity.FATAL) {
+            return true
+        }
+        // Default NOOP provider always returns FULL_BASIS_POINTS; skip key-cache lookup and 3 calls.
+        if (provider === DynamicConfigProvider.NOOP) {
             return true
         }
         val keys = keysFor(event.module, event.name)
@@ -50,6 +57,13 @@ internal class DynamicEventPolicy(
         defaultEventsPerWindow: Int,
         defaultWindowMs: Long
     ): DynamicRateLimit {
+        // Default NOOP provider always echoes bundled defaults; skip key-cache lookup and 6 calls.
+        if (provider === DynamicConfigProvider.NOOP) {
+            return DynamicRateLimit(
+                eventsPerWindow = defaultEventsPerWindow.toLong().coerceIn(0L, MAX_EVENTS_PER_WINDOW).toInt(),
+                windowMs = defaultWindowMs.coerceIn(MIN_WINDOW_MS, MAX_WINDOW_MS)
+            )
+        }
         val keys = keysFor(event.module, event.name)
         val globalCapacity = readLong(
             KEY_DEFAULT_EVENTS_PER_WINDOW,
@@ -78,20 +92,8 @@ internal class DynamicEventPolicy(
 
     /** Returns the cached interpolated key set for one (module, name) stream. */
     private fun keysFor(module: String, name: String): EventPolicyKeys {
-        val cacheKey = StringBuilder(module.length + name.length + 1)
-            .append(module)
-            .append(KEY_CACHE_SEPARATOR)
-            .append(name)
-            .toString()
-        val cached = eventKeys[cacheKey]
-        // Verify the stored stream identity so a pathological separator collision inside
-        // module/name identifiers can only lose caching, never apply another stream's keys.
-        if (cached != null && cached.module == module && cached.name == name) {
-            return cached
-        }
+        eventKeysByModule[module]?.get(name)?.let { return it }
         val computed = EventPolicyKeys(
-            module = module,
-            name = name,
             moduleSamplingKey = "apm.sampling.$module.basis_points",
             eventSamplingKey = "apm.sampling.$module.$name.basis_points",
             moduleCapacityKey = "apm.rate_limit.$module.events_per_window",
@@ -102,9 +104,19 @@ internal class DynamicEventPolicy(
         // Cache only while below the capacity bound; decisions stay correct either way.
         if (module.length <= MAX_CACHED_IDENTIFIER_CHARS &&
             name.length <= MAX_CACHED_IDENTIFIER_CHARS &&
-            eventKeys.size < MAX_CACHED_EVENT_KEYS
+            cachedKeyCount.get() < MAX_CACHED_EVENT_KEYS
         ) {
-            eventKeys.putIfAbsent(cacheKey, computed)
+            val moduleMap = eventKeysByModule[module] ?: run {
+                if (eventKeysByModule.size >= MAX_CACHED_MODULES) {
+                    return computed
+                }
+                eventKeysByModule.computeIfAbsent(module) { ConcurrentHashMap() }
+            }
+            if (cachedKeyCount.get() < MAX_CACHED_EVENT_KEYS &&
+                moduleMap.putIfAbsent(name, computed) == null
+            ) {
+                cachedKeyCount.incrementAndGet()
+            }
         }
         return computed
     }
@@ -132,11 +144,11 @@ internal class DynamicEventPolicy(
         private const val MIN_WINDOW_MS = 1_000L
         private const val MAX_WINDOW_MS = 24L * 60L * 60L * 1_000L
 
-        /** Separator guaranteed not to appear in module/name identifiers when composing the cache key. */
-        private const val KEY_CACHE_SEPARATOR = '\u0000'
-
         /** Upper bound for the interpolated-key cache; mirrors the RateLimiter bucket bound. */
         private const val MAX_CACHED_EVENT_KEYS = 256
+
+        /** Upper bound on distinct cached module buckets to cap outer-map memory. */
+        private const val MAX_CACHED_MODULES = 64
 
         /** Prevents one cached stream from retaining oversized host-controlled identifiers. */
         private const val MAX_CACHED_IDENTIFIER_CHARS = 128
@@ -145,10 +157,6 @@ internal class DynamicEventPolicy(
 
 /** Precomputed interpolated dynamic-config keys for one (module, name) event stream. */
 private data class EventPolicyKeys(
-    /** Module identity retained to reject pathological cache-key separator collisions. */
-    val module: String,
-    /** Event-name identity retained to reject pathological cache-key separator collisions. */
-    val name: String,
     /** Module-level sampling override key. */
     val moduleSamplingKey: String,
     /** Event-level sampling override key. */

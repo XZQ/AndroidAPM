@@ -58,6 +58,7 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
             return
         }
         monitoring = true
+        blockedStreaks.clear()
         // 间隔钳制：<=0 会使 scheduleWithFixedDelay 直接抛异常，模块无法启动。
         val intervalMs = config.checkIntervalMs.coerceAtLeast(MIN_CHECK_INTERVAL_MS)
         // 周期性线程快照采集非时间敏感，使用最低优先级后台执行。
@@ -66,10 +67,10 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
                 {
                     if (!monitoring) return@scheduleWithFixedDelay
                     // 可恢复边界：调度执行器在任务抛出异常后永久取消后续执行，
-                    // 一次偶发 RuntimeException 不得让整个线程监控静默死亡。
+                    // 一次偶发 Exception 不得让整个线程监控静默死亡。
                     try {
                         checkThreads()
-                    } catch (error: RuntimeException) {
+                    } catch (error: Exception) {
                         Apm.recordInternalError(ERROR_TAG_CHECK_LOOP, error)
                     }
                 },
@@ -110,11 +111,13 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
      */
     fun registerThreadPool(name: String, executor: ThreadPoolExecutor) {
         threadPools.register(name, executor)
-        if (monitoring && config.enableThreadPoolMonitor) {
-            apmContext?.setHostIntegrationActiveRegistrations(
-                HostIntegrationPoint.THREAD_POOL,
-                threadPools.size()
-            )
+        synchronized(this) {
+            if (monitoring && config.enableThreadPoolMonitor) {
+                apmContext?.setHostIntegrationActiveRegistrations(
+                    HostIntegrationPoint.THREAD_POOL,
+                    threadPools.size()
+                )
+            }
         }
     }
 
@@ -126,11 +129,15 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
      */
     fun unregisterThreadPool(name: String): Boolean {
         val removed = threadPools.unregister(name)
-        if (removed && monitoring && config.enableThreadPoolMonitor) {
-            apmContext?.setHostIntegrationActiveRegistrations(
-                HostIntegrationPoint.THREAD_POOL,
-                threadPools.size()
-            )
+        if (removed) {
+            synchronized(this) {
+                if (monitoring && config.enableThreadPoolMonitor) {
+                    apmContext?.setHostIntegrationActiveRegistrations(
+                        HostIntegrationPoint.THREAD_POOL,
+                        threadPools.size()
+                    )
+                }
+            }
         }
         return removed
     }
@@ -141,6 +148,9 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
      */
     private fun checkThreads() {
         val threads = enumerateLiveThreads()
+        if (!monitoring) {
+            return
+        }
         val activeCount = threads.size
 
         // 线程数量告警
@@ -153,6 +163,9 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
 
         // 检测同名线程泄漏
         for ((name, count) in nameGroups) {
+            if (!monitoring) {
+                return
+            }
             if (count >= config.duplicateThreadThreshold) {
                 reportDuplicateThread(name, count)
             }
@@ -161,6 +174,9 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
         // 检测 BLOCKED 线程（可能死锁）：要求连续多个采样周期仍 BLOCKED，
         // 过滤正常锁竞争造成的瞬时 BLOCKED，避免每个周期都误报"可能死锁"。
         val blockedThreads = threads.filter { it.state == Thread.State.BLOCKED }
+        if (!monitoring) {
+            return
+        }
         val currentBlockedIds = blockedThreads.mapTo(HashSet()) { it.id }
         // 解除阻塞的线程立即清零计数；线程死亡后其 id 自然被剪枝，不累积。
         blockedStreaks.keys.retainAll(currentBlockedIds)
@@ -170,11 +186,11 @@ class ThreadMonitorModule(private val config: ThreadMonitorConfig = ThreadMonito
             // 恰在达到阈值的那次采样上报一次，持续阻塞不逐周期重复告警。
             streak == BLOCKED_CONSECUTIVE_SAMPLES
         }
-        if (persistentBlocked.isNotEmpty()) {
+        if (persistentBlocked.isNotEmpty() && monitoring) {
             reportBlockedThreads(persistentBlocked)
         }
 
-        if (config.enableThreadPoolMonitor) {
+        if (config.enableThreadPoolMonitor && monitoring) {
             inspectRegisteredThreadPools()
         }
     }
@@ -335,24 +351,50 @@ internal fun formatBlockedThreads(threads: List<Thread>, maxChars: Int): String 
         return ""
     }
     val budget = maxChars.coerceAtLeast(MIN_PER_THREAD_STACK_CHARS)
-    val perThreadStackChars = (budget / threads.size).coerceAtLeast(MIN_PER_THREAD_STACK_CHARS)
-    return buildString(minOf(budget, threads.size * perThreadStackChars)) {
+    return buildString(budget) {
         for ((index, thread) in threads.withIndex()) {
+            val remainingTotal = budget - length
+            if (remainingTotal <= 0) {
+                break
+            }
             if (index > 0) {
+                if (remainingTotal <= BLOCKED_INFO_LINE_SEPARATOR.length) {
+                    break
+                }
                 append(BLOCKED_INFO_LINE_SEPARATOR)
             }
+            val remainingThreads = threads.size - index
+            val threadShare = ((budget - length) / remainingThreads).coerceAtLeast(1)
+            val headerStart = length
             append(thread.name).append('(').append(thread.state).append(BLOCKED_INFO_HEADER_SUFFIX)
-            // 先取栈顶帧再拼接：堆栈超过单线程预算时不再为被截掉的帧分配字符串
-            val frames = ArrayList<String>(thread.stackTrace.size)
-            var remaining = perThreadStackChars
-            for (element in thread.stackTrace) {
-                if (remaining <= 0) break
-                val frame = element.toString()
-                if (frame.length > remaining) break
-                frames += frame
-                remaining -= frame.length + BLOCKED_INFO_LINE_SEPARATOR.length
+            val headerChars = length - headerStart
+            var remainingStack = (threadShare - headerChars).coerceAtMost(budget - length)
+            if (remainingStack <= 0) {
+                continue
             }
-            append(frames.joinToString(BLOCKED_INFO_LINE_SEPARATOR))
+            // 每个线程只抓一次 stackTrace，避免双重 STW 抓栈与快照不一致；直接写入 StringBuilder 零中间列表分配。
+            val trace = thread.stackTrace
+            var wroteFrame = false
+            for (element in trace) {
+                val sepLen = if (wroteFrame) BLOCKED_INFO_LINE_SEPARATOR.length else 0
+                if (remainingStack <= sepLen) {
+                    break
+                }
+                val frame = element.toString()
+                if (sepLen + frame.length > remainingStack) {
+                    // 首帧超长时截断保留，避免 Kotlin/协程长栈帧整条丢失导致堆栈为空。
+                    if (!wroteFrame) {
+                        append(frame, 0, remainingStack)
+                    }
+                    break
+                }
+                if (wroteFrame) {
+                    append(BLOCKED_INFO_LINE_SEPARATOR)
+                }
+                append(frame)
+                remainingStack -= sepLen + frame.length
+                wroteFrame = true
+            }
         }
     }.take(budget)
 }

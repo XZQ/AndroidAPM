@@ -166,7 +166,14 @@ class SignedRemoteConfigProvider internal constructor(
         val result = synchronized(refreshLock) {
             try {
                 val before = state
-                val response = transport.fetch(before.cache.etag)
+                // Only send If-None-Match when we hold a verified active document; otherwise
+                // a stale ETag traps polling in an infinite 304 without-cache failure loop.
+                val conditionalEtag = if (before.document != null && before.cache.active) {
+                    before.cache.etag
+                } else {
+                    null
+                }
+                val response = transport.fetch(conditionalEtag)
                 when (response.statusCode) {
                     HTTP_OK -> acceptDocument(response, before)
                     HTTP_NO_CONTENT -> acceptNoConfig(response, before)
@@ -283,10 +290,17 @@ class SignedRemoteConfigProvider internal constructor(
         if (!before.cache.active) {
             return failure(ERROR_NOT_MODIFIED_WITHOUT_CACHE)
         }
-        val cache = before.cache.copy(
-            serverTimeAtReceiptMs = response.serverTimeMs,
-            elapsedRealtimeAtReceiptMs = clock.elapsedRealtimeMs()
-        )
+        // Keep the existing trusted server-time anchor if a 304 omits Date (serverTimeMs == 0L);
+        // overwriting it with 0L would fall back to local wall clock and let skew resurrect expiry.
+        val cache = if (response.serverTimeMs > 0L) {
+            before.cache.copy(
+                etag = response.etag ?: before.cache.etag,
+                serverTimeAtReceiptMs = response.serverTimeMs,
+                elapsedRealtimeAtReceiptMs = clock.elapsedRealtimeMs()
+            )
+        } else {
+            before.cache.copy(etag = response.etag ?: before.cache.etag)
+        }
         if (!store.write(cache)) {
             return failure(ERROR_CACHE_WRITE)
         }
@@ -297,20 +311,20 @@ class SignedRemoteConfigProvider internal constructor(
     /** Loads and re-verifies the cache; corruption never becomes an active configuration. */
     private fun loadCachedState(): ProviderState {
         val cached = store.read()
-        val rawJson = cached.rawJson ?: return ProviderState(null, cached.copy(active = false))
+        val rawJson = cached.rawJson ?: return ProviderState(null, cached.copy(etag = null, active = false))
         val document = try {
             CanonicalRemoteConfigJson.parse(rawJson)
         } catch (error: Exception) {
             logger.error(ERROR_CACHE_PARSE, error)
-            return ProviderState(null, cached.copy(active = false))
+            return ProviderState(null, cached.copy(etag = null, active = false))
         }
         if (!verifier.verify(document.keyId, document.canonicalBytes, document.signatureBase64)) {
             logger.warn(ERROR_CACHE_SIGNATURE)
-            return ProviderState(null, cached.copy(active = false))
+            return ProviderState(null, cached.copy(etag = null, active = false))
         }
         if (document.revision < cached.highestRevision) {
             logger.warn(ERROR_REVISION_ROLLBACK)
-            return ProviderState(null, cached.copy(active = false))
+            return ProviderState(null, cached.copy(etag = null, active = false))
         }
         val rollbackFloor = maxOf(cached.highestRevision, document.revision)
         return ProviderState(document, cached.copy(highestRevision = rollbackFloor))

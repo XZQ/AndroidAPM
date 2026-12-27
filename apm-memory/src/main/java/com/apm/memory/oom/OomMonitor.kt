@@ -29,10 +29,8 @@ internal class OomMonitor(
     /** Destination for classified OOM reports. */
     private val reportSink: MemoryReportSink = ApmMemoryReportSink
 ) {
-    /** 上一次 dump 的时间戳，用于冷却控制。 */
-    private val lastDumpTime = AtomicLong(0L)
-    /** 是否已触发过 dump（首次不冷却）。 */
-    private val hasTriggeredDump = AtomicBoolean(false)
+    /** 上一次 dump 的单调时间戳；[UNTRIGGERED_DUMP_TIME] 表示首次尚未触发（原子单变量，无双变量冷却竞态）。 */
+    private val lastDumpTime = AtomicLong(UNTRIGGERED_DUMP_TIME)
     /** 系统低内存告警的边沿状态，避免持续低内存期间每个采样周期重复上报。 */
     private val systemLowMemoryReported = AtomicBoolean(false)
     /** 系统内存接近阈值预警的边沿状态。 */
@@ -130,8 +128,8 @@ internal class OomMonitor(
                     scene = snapshot.scene,
                     foreground = snapshot.foreground,
                     fields = mapOf(
-                        FIELD_SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
-                        FIELD_LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
+                        MemoryFields.SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
+                        MemoryFields.LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
                     )
                 ))
             }
@@ -151,8 +149,8 @@ internal class OomMonitor(
                     scene = snapshot.scene,
                     foreground = snapshot.foreground,
                     fields = mapOf(
-                        FIELD_SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
-                        FIELD_LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
+                        MemoryFields.SYSTEM_AVAIL_MEM_KB to snapshot.systemAvailMemKb,
+                        MemoryFields.LOW_MEM_THRESHOLD_KB to snapshot.lowMemThresholdKb
                     )
                 ))
             }
@@ -196,19 +194,20 @@ internal class OomMonitor(
         }
         val now = ApmClock.monotonicTimeMillis()
         val last = lastDumpTime.get()
-        // 冷却期内跳过
-        if (hasTriggeredDump.get() && now - last < config.dumpCooldownMs) {
+        // 冷却期内跳过；单原子变量 CAS 避免首次触发的双变量竞态。
+        if (last != UNTRIGGERED_DUMP_TIME && now - last < config.dumpCooldownMs) {
             return
         }
         // CAS 保证只有一个线程能触发
         if (!lastDumpTime.compareAndSet(last, now)) {
             return
         }
-        hasTriggeredDump.set(true)
         dumper.dumpAsync(reason)
     }
 
     companion object {
+        /** 未曾触发过 dump 的单调时间哨兵值。 */
+        private const val UNTRIGGERED_DUMP_TIME = Long.MIN_VALUE
         /** OOM 危险事件名。 */
         private const val EVENT_OOM_CRITICAL = "oom_critical"
         /** OOM 预警事件名。 */
@@ -217,10 +216,6 @@ internal class OomMonitor(
         private const val EVENT_SYSTEM_LOW_MEMORY = "system_low_memory"
         /** 系统内存预警事件名。 */
         private const val EVENT_SYSTEM_MEM_WARN = "system_mem_warn"
-        /** 字段：系统可用内存（KB）。 */
-        private const val FIELD_SYSTEM_AVAIL_MEM_KB = "systemAvailMemKb"
-        /** 字段：系统低内存阈值（KB）。 */
-        private const val FIELD_LOW_MEM_THRESHOLD_KB = "lowMemThresholdKb"
         /** Native Heap 预警事件名。 */
         private const val EVENT_NATIVE_HEAP_WARN = "native_heap_warn"
         /** 系统内存预警乘数。 */

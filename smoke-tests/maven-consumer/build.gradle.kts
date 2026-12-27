@@ -1,7 +1,7 @@
 plugins {
-    // 插件版本统一取自主仓库的 version catalog，避免与主构建漂移
+    // 插件版本统一取自主仓库的 version catalog（由 settings.gradle.kts 注入），避免与主构建漂移
     alias(libs.plugins.android.library)
-    id("com.apm.slow-method") version "0.2.0"
+    id("com.apm.slow-method")
 }
 
 java {
@@ -32,7 +32,9 @@ kotlin {
     }
 }
 
+val apmVersion = providers.gradleProperty("apmVersion").orElse(libs.versions.apm).get()
+
 dependencies {
     // One published bundle must expose representative APIs from all transitive SDK modules.
-    implementation("com.apm:apm-bundle:0.2.0")
+    implementation("com.apm:apm-bundle:$apmVersion")
 }

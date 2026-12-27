@@ -93,7 +93,8 @@ class SqliteModule(private val config: SqliteConfig = SqliteConfig()) : ApmModul
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.SQLITE)
 
-        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+        val mainLooper = Looper.getMainLooper()
+        val isMainThread = mainLooper != null && Looper.myLooper() === mainLooper
         val isSlowQuery = durationMs >= config.slowQueryThresholdMs
         val isMainThreadDb = isMainThread && config.detectMainThreadDb
         val isLargeRows = affectedRows >= config.largeAffectedRowsThreshold
@@ -104,7 +105,7 @@ class SqliteModule(private val config: SqliteConfig = SqliteConfig()) : ApmModul
         }
 
         val fields = mutableMapOf<String, Any?>(
-            FIELD_SQL to sql.take(config.maxSqlLength),
+            FIELD_SQL to sql.take(config.maxSqlLength.coerceAtLeast(0)),
             FIELD_DURATION_MS to durationMs,
             FIELD_AFFECTED_ROWS to affectedRows,
             FIELD_IS_MAIN_THREAD to isMainThread

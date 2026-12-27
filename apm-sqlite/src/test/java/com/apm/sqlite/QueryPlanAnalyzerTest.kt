@@ -201,15 +201,23 @@ class QueryPlanAnalyzerTest {
 
     // --- 自动索引规则 ---
 
-    /** AUTOINDEX 始终检测（优化器自动建临时索引说明设计缺失）。 */
+    /** 真实 SQLite 临时自动索引（AUTOMATIC [PARTIAL] [COVERING] INDEX）应告警并提取表名，且不误报 sqlite_autoindex_*。 */
     @Test
-    fun `analyzeDetails flags autoindex as warn`() {
-        val issues = analyzer.analyzeDetails(listOf("SEARCH TABLE users USING AUTOINDEX (name=?)"))
-        val issue = issues.single()
-        assertEquals(ISSUE_TYPE_AUTO_INDEX, issue.issueType)
-        // SEARCH 行不含 SCAN 匹配，表名回退占位符。
-        assertEquals(TABLE_NAME_UNKNOWN, issue.tableName)
-        assertEquals(ApmSeverity.WARN, issue.severity)
+    fun `analyzeDetails flags automatic transient index and ignores schema sqlite_autoindex`() {
+        val issues = analyzer.analyzeDetails(
+            listOf(
+                "SEARCH TABLE users USING AUTOMATIC COVERING INDEX (name=?)",
+                "SEARCH orders USING AUTOMATIC PARTIAL COVERING INDEX (status=?)",
+                "SEARCH accounts USING INDEX sqlite_autoindex_accounts_1 (email=?)"
+            )
+        )
+        assertEquals(2, issues.size)
+        assertEquals(ISSUE_TYPE_AUTO_INDEX, issues[0].issueType)
+        assertEquals("users", issues[0].tableName)
+        assertEquals(ApmSeverity.WARN, issues[0].severity)
+        assertEquals(ISSUE_TYPE_AUTO_INDEX, issues[1].issueType)
+        assertEquals("orders", issues[1].tableName)
+        assertEquals(ApmSeverity.WARN, issues[1].severity)
     }
 
     // --- 聚合行为 ---

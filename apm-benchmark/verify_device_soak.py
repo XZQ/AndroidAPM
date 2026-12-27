@@ -238,20 +238,63 @@ def _reconcile_raw_evidence(
     elif require_raw:
         violations.append("raw probe operationP95Ns evidence is required by result schema 3")
 
+    enabled_samples = [
+        _mapping(sample, f"segments[{seg_idx}].samples[{sample_idx}]")
+        for seg_idx, segment in enumerate(segments)
+        for sample_idx, sample in enumerate(
+            segment.get("samples") if isinstance(segment.get("samples"), list) else []
+        )
+    ]
+
+    # PSS growth, disk growth, and max thermal status: mandatory in schema 3; legacy schemas reconcile when present.
+    if enabled_samples:
+        pss_values = [
+            optional_number(sample.get("pss_kb"), f"enabled.samples[{i}].pss_kb")
+            for i, sample in enumerate(enabled_samples)
+        ]
+        if all(value is not None for value in pss_values):
+            expected_pss_growth = max(0.0, max(pss_values) - pss_values[0])  # type: ignore[operator,type-var]
+            reported_pss = _number(summary.get("pssGrowthKb"), "summary.pssGrowthKb", minimum=0)
+            if abs(expected_pss_growth - reported_pss) > ATTRIBUTION_TOLERANCE:
+                violations.append("pssGrowthKb does not match raw sample pss_kb values")
+        elif require_raw:
+            violations.append("raw sample pss_kb evidence is required by result schema 3")
+
+        disk_values = [
+            optional_number(sample.get("disk_bytes"), f"enabled.samples[{i}].disk_bytes")
+            for i, sample in enumerate(enabled_samples)
+        ]
+        if all(value is not None for value in disk_values):
+            expected_disk_growth = max(0.0, max(disk_values) - disk_values[0])  # type: ignore[operator,type-var]
+            reported_disk = _number(summary.get("diskGrowthBytes"), "summary.diskGrowthBytes", minimum=0)
+            if abs(expected_disk_growth - reported_disk) > ATTRIBUTION_TOLERANCE:
+                violations.append("diskGrowthBytes does not match raw sample disk_bytes values")
+        elif require_raw:
+            violations.append("raw sample disk_bytes evidence is required by result schema 3")
+
+        thermal_values = [
+            optional_number(sample.get("thermal_status"), f"enabled.samples[{i}].thermal_status")
+            for i, sample in enumerate(enabled_samples)
+        ]
+        if all(value is not None for value in thermal_values):
+            expected_thermal = max(thermal_values)  # type: ignore[type-var]
+            reported_thermal = _number(summary.get("thermalMaxStatus"), "summary.thermalMaxStatus", minimum=0)
+            if abs(expected_thermal - reported_thermal) > ATTRIBUTION_TOLERANCE:
+                violations.append("thermalMaxStatus does not match raw sample thermal_status values")
+        elif require_raw:
+            violations.append("raw sample thermal_status evidence is required by result schema 3")
+    elif require_raw:
+        violations.append("raw enabled samples are required by result schema 3")
+
     # UID power: only the batterystats source is recomputable from raw samples;
     # an external meter is a manual calibrated input with no raw device evidence.
     if summary.get("powerSource") == POWER_SOURCE_BATTERYSTATS_UID:
-        enabled_samples = [
-            sample
-            for segment in segments
-            for sample in (segment.get("samples") if isinstance(segment.get("samples"), list) else [])
-        ]
         first_power = optional_number(
-            _mapping(enabled_samples[0], "enabled first sample").get("uid_power_mah") if enabled_samples else None,
+            enabled_samples[0].get("uid_power_mah") if enabled_samples else None,
             "enabled first sample uid_power_mah",
         )
         last_power = optional_number(
-            _mapping(enabled_samples[-1], "enabled last sample").get("uid_power_mah") if enabled_samples else None,
+            enabled_samples[-1].get("uid_power_mah") if enabled_samples else None,
             "enabled last sample uid_power_mah",
         )
         reported_rate = _number(summary.get("chargeConsumptionMahPerHour"), "summary.chargeConsumptionMahPerHour", minimum=0)

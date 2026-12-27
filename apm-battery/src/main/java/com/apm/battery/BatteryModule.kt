@@ -14,8 +14,8 @@ import com.apm.core.diagnostics.HostIntegrationPoint
 import com.apm.model.ApmEventKind
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -40,22 +40,31 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
     private var started = false
 
     // --- 电量跟踪 ---
+    /** Serializes battery-level baseline updates against concurrent onStop() resets. */
+    private val batteryLevelLock = Any()
     /** 上一次记录的电量百分比。 */
     private var lastBatteryLevel: Int = -1
     /** 上一次记录电量的时间。 */
     private var lastBatteryTime: Long = 0L
 
-    // --- WakeLock 跟踪 ---
-    /** 活跃的 WakeLock 记录：tag → acquire 时间。 */
-    private val activeWakeLocks = ConcurrentHashMap<String, Long>()
+    // --- WakeLock / GPS 跟踪 ---
+    /** Bounded active-session guard preventing unbounded growth from un-released dynamic tags. */
+    private val activeSessionLock = Any()
 
-    /** Active GPS sessions mapped from caller tag to start time. */
-    private val activeGpsSessions = ConcurrentHashMap<String, Long>()
+    /** 活跃的 WakeLock 记录：tag → 会话状态（含起始时间与是否已边沿告警）。 */
+    private val activeWakeLocks = ConcurrentHashMap<String, ActiveSession>()
+
+    /** Active GPS sessions mapped from caller tag to session state. */
+    private val activeGpsSessions = ConcurrentHashMap<String, ActiveSession>()
+
+    /** Serializes alarm timestamp window updates and flood threshold resets. */
+    private val alarmLock = Any()
 
     /** Alarm scheduling timestamps retained for one detection window. */
-    private val alarmTimestamps = ConcurrentLinkedQueue<Long>()
+    private val alarmTimestamps = ArrayDeque<Long>()
 
     /** Optional process CPU sampler. */
+    @Volatile
     private var cpuJiffiesSampler: CpuJiffiesSampler? = null
 
     /** 后台周期检测执行器，避免在主线程读取 /proc/self/stat。 */
@@ -69,15 +78,15 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         config.checkIntervalMs.coerceAtLeast(MIN_CHECK_INTERVAL_MS)
 
     /** 执行一轮周期检测，隔离可恢复异常以防调度线程静默取消。 */
-    private fun runPeriodicCheck() {
+    private fun runPeriodicCheck(sampler: CpuJiffiesSampler?) {
         if (!started) {
             return
         }
         try {
             checkWakeLocks()
             checkGpsSessions()
-            cpuJiffiesSampler?.sample()
-        } catch (error: RuntimeException) {
+            sampler?.sample()
+        } catch (error: Exception) {
             Apm.recordInternalError(ERROR_TAG_CHECK_LOOP, error)
         }
     }
@@ -116,30 +125,38 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         // 注册电量变化广播
         apmContext?.application?.registerReceiver(batteryReceiver,
             IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        if (config.enableCpuMonitor) {
-            cpuJiffiesSampler = CpuJiffiesSampler(config).apply {
+        val sampler = if (config.enableCpuMonitor) {
+            CpuJiffiesSampler(config).apply {
                 onCpuHigh = { cpuPercent, durationSec ->
-                    Apm.emit(
-                        module = MODULE_NAME,
-                        name = EVENT_CPU_HIGH,
-                        kind = ApmEventKind.ALERT,
-                        severity = ApmSeverity.WARN,
-                        priority = ApmPriority.LOW,
-                        fields = mapOf(
-                            FIELD_CPU_PERCENT to cpuPercent,
-                            FIELD_DURATION_SECONDS to durationSec,
-                            FIELD_THRESHOLD to config.cpuThresholdPercent
+                    if (started) {
+                        Apm.emit(
+                            module = MODULE_NAME,
+                            name = EVENT_CPU_HIGH,
+                            kind = ApmEventKind.ALERT,
+                            severity = ApmSeverity.WARN,
+                            priority = ApmPriority.LOW,
+                            fields = mapOf(
+                                FIELD_CPU_PERCENT to cpuPercent,
+                                FIELD_DURATION_SECONDS to durationSec,
+                                FIELD_THRESHOLD to config.cpuThresholdPercent
+                            )
                         )
-                    )
+                    }
                 }
             }
+        } else {
+            null
         }
-        // 在后台单线程执行器上周期采样，杜绝主线程 /proc I/O；间隔与检测窗口共用同一钳制值
+        cpuJiffiesSampler = sampler
+        // 在后台单线程执行器上周期采样，杜绝主线程 /proc I/O；显式捕获本会话 sampler 避免重启竞态。
         checkScheduler = ApmExecutors.newSingleThreadScheduledExecutor(CHECK_THREAD_NAME).apply {
             // 首次基线读取同样放在后台：start() 会同步读 /proc/self/stat，不能落在 init 线程上。
-            execute { cpuJiffiesSampler?.start() }
+            execute { sampler?.start() }
             scheduleWithFixedDelay(
-                ::runPeriodicCheck, effectiveCheckIntervalMs, effectiveCheckIntervalMs, TimeUnit.MILLISECONDS
+                { runPeriodicCheck(sampler) },
+                effectiveCheckIntervalMs,
+                effectiveCheckIntervalMs,
+                TimeUnit.MILLISECONDS
             )
         }
         apmContext?.setHostIntegrationModuleActive(
@@ -161,12 +178,18 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         checkScheduler = null
         cpuJiffiesSampler?.stop()
         cpuJiffiesSampler = null
-        activeWakeLocks.clear()
-        activeGpsSessions.clear()
-        alarmTimestamps.clear()
-        // A later restart must establish a fresh battery drain baseline.
-        lastBatteryLevel = -1
-        lastBatteryTime = 0L
+        synchronized(activeSessionLock) {
+            activeWakeLocks.clear()
+            activeGpsSessions.clear()
+        }
+        synchronized(alarmLock) {
+            alarmTimestamps.clear()
+        }
+        // A later restart must establish a fresh battery drain baseline without racing onReceive.
+        synchronized(batteryLevelLock) {
+            lastBatteryLevel = -1
+            lastBatteryTime = 0L
+        }
         try {
             apmContext?.application?.unregisterReceiver(batteryReceiver)
         } catch (error: Exception) {
@@ -184,7 +207,7 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
             return
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.BATTERY)
-        activeWakeLocks[tag] = ApmClock.monotonicTimeMillis()
+        putBoundedSession(activeWakeLocks, tag, ApmClock.monotonicTimeMillis())
     }
 
     /**
@@ -196,8 +219,8 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
             return
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.BATTERY)
-        val acquireTime = activeWakeLocks.remove(tag) ?: return
-        val duration = ApmClock.elapsedMillisSince(acquireTime)
+        val session = activeWakeLocks.remove(tag) ?: return
+        val duration = ApmClock.elapsedMillisSince(session.startTimeMs)
         if (duration >= config.wakeLockThresholdMs) {
             Apm.emit(
                 module = MODULE_NAME,
@@ -223,7 +246,7 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
             return
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.BATTERY)
-        activeGpsSessions[tag] = ApmClock.monotonicTimeMillis()
+        putBoundedSession(activeGpsSessions, tag, ApmClock.monotonicTimeMillis())
     }
 
     /**
@@ -236,8 +259,8 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
             return
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.BATTERY)
-        val startedAt = activeGpsSessions.remove(tag) ?: return
-        val duration = ApmClock.elapsedMillisSince(startedAt)
+        val session = activeGpsSessions.remove(tag) ?: return
+        val duration = ApmClock.elapsedMillisSince(session.startTimeMs)
         if (duration >= config.gpsThresholdMs) {
             emitGpsUsage(tag, duration, EVENT_GPS_USED_TOO_LONG)
         }
@@ -255,9 +278,20 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         }
         apmContext?.recordHostIntegrationObservation(HostIntegrationPoint.BATTERY)
         val now = ApmClock.monotonicTimeMillis()
-        alarmTimestamps += now
-        removeExpiredAlarms(now)
-        if (alarmTimestamps.size >= config.alarmFloodThreshold) {
+        // Snapshot flood count and reset window atomically so concurrent callers cannot emit
+        // duplicate alerts or observe alarmCount = 0 after another thread cleared the queue.
+        val floodCount = synchronized(alarmLock) {
+            alarmTimestamps.addLast(now)
+            removeExpiredAlarmsLocked(now)
+            val count = alarmTimestamps.size
+            if (count >= config.alarmFloodThreshold) {
+                alarmTimestamps.clear()
+                count
+            } else {
+                0
+            }
+        }
+        if (floodCount > 0) {
             Apm.emit(
                 module = MODULE_NAME,
                 name = EVENT_ALARM_FLOOD,
@@ -265,12 +299,11 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
                 severity = ApmSeverity.WARN,
                 priority = ApmPriority.LOW,
                 fields = mapOf(
-                    FIELD_ALARM_COUNT to alarmTimestamps.size,
+                    FIELD_ALARM_COUNT to floodCount,
                     FIELD_DURATION_MS to effectiveCheckIntervalMs,
                     FIELD_THRESHOLD to config.alarmFloodThreshold
                 )
             )
-            alarmTimestamps.clear()
         }
     }
 
@@ -282,49 +315,86 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         percent: Int,
         onDrain: ((drop: Int, durationMs: Long, currentLevel: Int) -> Unit)? = null
     ) {
-        if (percent < 0) {
+        if (percent < 0 || config.batteryDrainPercent <= 0) {
             return
         }
-        if (lastBatteryLevel < 0 || percent > lastBatteryLevel) {
-            // 首次记录或充电回升时刷新放电基线，确保拔电后的下降幅度从峰值起算
-            lastBatteryLevel = percent
-            lastBatteryTime = ApmClock.monotonicTimeMillis()
-            return
-        }
-
-        val drop = lastBatteryLevel - percent
-        if (drop >= config.batteryDrainPercent) {
-            val duration = ApmClock.elapsedMillisSince(lastBatteryTime)
-            if (onDrain != null) {
-                onDrain(drop, duration, percent)
-            } else {
-                Apm.emit(
-                    module = MODULE_NAME,
-                    name = EVENT_BATTERY_DRAIN,
-                    kind = ApmEventKind.ALERT,
-                    severity = ApmSeverity.WARN, priority = ApmPriority.LOW,
-                    fields = mapOf(
-                        FIELD_DROP_PERCENT to drop,
-                        FIELD_DURATION_MS to duration,
-                        FIELD_CURRENT_LEVEL to percent
-                    )
-                )
+        var drainDrop = 0
+        var drainDuration = 0L
+        synchronized(batteryLevelLock) {
+            // Standalone unit tests invoke onBatteryLevelChanged directly with onDrain;
+            // live broadcast callbacks (onDrain == null) must respect stopped state under lock.
+            if (onDrain == null && !started) {
+                return
             }
+            if (lastBatteryLevel < 0 || percent > lastBatteryLevel) {
+                // 首次记录或充电回升时刷新放电基线，确保拔电后的下降幅度从峰值起算
+                lastBatteryLevel = percent
+                lastBatteryTime = ApmClock.monotonicTimeMillis()
+                return
+            }
+            val drop = lastBatteryLevel - percent
+            if (drop < config.batteryDrainPercent) {
+                return
+            }
+            drainDrop = drop
+            drainDuration = ApmClock.elapsedMillisSince(lastBatteryTime)
             // 重置基准
             lastBatteryLevel = percent
             lastBatteryTime = ApmClock.monotonicTimeMillis()
         }
+        if (onDrain != null) {
+            onDrain(drainDrop, drainDuration, percent)
+        } else {
+            Apm.emit(
+                module = MODULE_NAME,
+                name = EVENT_BATTERY_DRAIN,
+                kind = ApmEventKind.ALERT,
+                severity = ApmSeverity.WARN, priority = ApmPriority.LOW,
+                fields = mapOf(
+                    FIELD_DROP_PERCENT to drainDrop,
+                    FIELD_DURATION_MS to drainDuration,
+                    FIELD_CURRENT_LEVEL to percent
+                )
+            )
+        }
     }
 
-    /** 检查长时间持有的 WakeLock。 */
+    /**
+     * 写入有界活跃会话，超过容量上限时淘汰最早开始的条目，避免未释放的动态 tag 导致无界增长。
+     *
+     * @param sessions 目标会话表
+     * @param tag 宿主传入的会话标签
+     * @param startTimeMs 单调起始时间戳（毫秒）
+     */
+    private fun putBoundedSession(
+        sessions: ConcurrentHashMap<String, ActiveSession>,
+        tag: String,
+        startTimeMs: Long
+    ) {
+        synchronized(activeSessionLock) {
+            if (!sessions.containsKey(tag) && sessions.size >= MAX_ACTIVE_SESSIONS) {
+                val oldestKey = sessions.entries.minByOrNull { it.value.startTimeMs }?.key
+                if (oldestKey != null) {
+                    sessions.remove(oldestKey)
+                }
+            }
+            sessions[tag] = ActiveSession(startTimeMs)
+        }
+    }
+
+    /** 检查长时间持有的 WakeLock（每条活跃会话边沿触发一次，避免周期重复刷屏）。 */
     private fun checkWakeLocks() {
         if (!config.enableWakeLockHook) {
             return
         }
         val now = ApmClock.monotonicTimeMillis()
-        for ((tag, acquireTime) in activeWakeLocks) {
-            val duration = now - acquireTime
+        for ((tag, session) in activeWakeLocks) {
+            if (session.alerted) {
+                continue
+            }
+            val duration = (now - session.startTimeMs).coerceAtLeast(0L)
             if (duration >= config.wakeLockThresholdMs) {
+                session.alerted = true
                 Apm.emit(
                     module = MODULE_NAME,
                     name = EVENT_WAKELOCK_STILL_HELD,
@@ -339,19 +409,35 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         }
     }
 
-    /** Checks application-reported GPS sessions that are still active. */
+    /** Checks application-reported GPS sessions that are still active (edge-triggered once per session). */
     private fun checkGpsSessions() {
         if (!config.enableGpsMonitor) {
             return
         }
         val now = ApmClock.monotonicTimeMillis()
-        for ((tag, startedAt) in activeGpsSessions) {
-            val duration = now - startedAt
+        for ((tag, session) in activeGpsSessions) {
+            if (session.alerted) {
+                continue
+            }
+            val duration = (now - session.startTimeMs).coerceAtLeast(0L)
             if (duration >= config.gpsThresholdMs) {
+                session.alerted = true
                 emitGpsUsage(tag, duration, EVENT_GPS_STILL_ACTIVE)
             }
         }
     }
+
+    /**
+     * 活跃 WakeLock/GPS 会话状态。
+     *
+     * @property startTimeMs 会话开始的单调时间戳（毫秒）
+     * @property alerted 是否已触发过一次超时仍在持有的边沿告警
+     */
+    private class ActiveSession(
+        val startTimeMs: Long,
+        @Volatile
+        var alerted: Boolean = false
+    )
 
     /**
      * Emits a GPS duration event.
@@ -376,15 +462,15 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
     }
 
     /**
-     * Removes alarm timestamps outside the current detection window.
+     * Removes alarm timestamps outside the current detection window; caller holds [alarmLock].
      *
      * @param now current monotonic time
      */
-    private fun removeExpiredAlarms(now: Long) {
+    private fun removeExpiredAlarmsLocked(now: Long) {
         // 窗口与实际调度周期一致：配置低于最小间隔时按钳制后的窗口保留时间戳，避免洪泛漏报
         val cutoff = now - effectiveCheckIntervalMs
-        while (alarmTimestamps.peek()?.let { it < cutoff } == true) {
-            alarmTimestamps.poll()
+        while (alarmTimestamps.isNotEmpty() && alarmTimestamps.first() < cutoff) {
+            alarmTimestamps.removeFirst()
         }
     }
 
@@ -395,6 +481,8 @@ class BatteryModule(private val config: BatteryConfig = BatteryConfig()) : ApmMo
         private const val CHECK_THREAD_NAME = "apm-battery-check"
         /** 最小周期检查间隔（毫秒），防止非正配置触发调度异常。 */
         private const val MIN_CHECK_INTERVAL_MS = 1_000L
+        /** 活跃 WakeLock/GPS 会话表容量上限，防止未释放的动态 tag 无界增长。 */
+        private const val MAX_ACTIVE_SESSIONS = 256
         /** 模块名。 */
         private const val MODULE_NAME = "battery"
         /** WakeLock 持有告警事件。 */

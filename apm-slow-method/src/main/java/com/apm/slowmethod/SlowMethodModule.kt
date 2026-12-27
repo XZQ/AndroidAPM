@@ -28,7 +28,8 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
 
     /** APM 上下文引用。 */
     private var apmContext: ApmContext? = null
-    /** 原始的 Printer，hook 前保存。 */
+    /** 原始的 Printer，hook 前保存；跨主线程与 stop 线程访问，volatile 保证可见性。 */
+    @Volatile
     private var originPrinter: Printer? = null
     /** 是否正在监控。 */
     @Volatile
@@ -51,7 +52,8 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
     private val watchdogArmed = AtomicBoolean(false)
     /** Finished 侧对进行中抓栈的有界等待剩余预算（纳秒）；仅在确认存在抓栈竞态时消耗。 */
     private val captureWaitBudgetNanos = AtomicLong(CAPTURE_WAIT_BUDGET_MS * NANOS_PER_MILLI)
-    /** Restartable stack sampling profiler. */
+    /** Restartable stack sampling profiler; volatile for visibility from main and sampler threads. */
+    @Volatile
     private var samplingProfiler: StackSamplingProfiler? = null
 
     /** Looper 的 mLogging 字段（反射获取）。 */
@@ -115,9 +117,13 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
         inFlightCapture.set(InFlightCapture(IDLE_DISPATCH_SEQ, null))
         // 禁用 ASM Tracer
         ApmSlowMethodTracer.disable()
-        // 恢复原始 Printer
-        Looper.getMainLooper().setMessageLogging(originPrinter)
-        originPrinter = null
+        // 仅当当前 Looper mLogging 仍是本模块 looperPrinter 时才恢复 originPrinter，
+        // 避免误擦除 onStart 后第三方/宿主安装的 Printer；若已被他人包装则保留 originPrinter 透明透传。
+        val currentPrinter = runCatching { loggingField.get(Looper.getMainLooper()) as? Printer }.getOrNull()
+        if (currentPrinter == null || currentPrinter === looperPrinter) {
+            Looper.getMainLooper().setMessageLogging(originPrinter)
+            originPrinter = null
+        }
         samplingProfiler?.removeWatchdog(watchdogRunnable)
         watchdogArmed.set(false)
         samplingProfiler?.destroy()
@@ -134,6 +140,16 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
      */
     private val watchdogRunnable: Runnable = object : Runnable {
         override fun run() {
+            try {
+                runWatchdogTick()
+            } catch (error: Exception) {
+                watchdogArmed.set(false)
+                Apm.recordInternalError(ERROR_TAG_WATCHDOG, error)
+            }
+        }
+
+        /** Performs one coalesced watchdog check on the sampler thread. */
+        private fun runWatchdogTick() {
             val profiler = samplingProfiler
             val seq = activeDispatchSeq
             val startedAtMs = dispatchStartTime
@@ -164,14 +180,20 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
                 val previous = inFlightCapture.get()
                 val claimed = InFlightCapture(seq, null)
                 if (previous.seq != seq && inFlightCapture.compareAndSet(previous, claimed)) {
-                    // 抓栈耗时期间主线程可能恰好 Finished：seq 已占位而 stack 尚未发布，
-                    // Finished 侧据此识别"抓栈进行中"并有界等待发布，不再直接丢失 mainThreadStack
-                    val stack = if (config.includeStackTrace) captureMainThreadStack() else null
-                    // 抓栈完成后再次确认主线程仍处于同一条消息内，绝不把消息结束后的 Looper.loop 栈误归因给该消息
-                    val published = if (activeDispatchSeq == seq) {
+                    // 先抓原始 StackTraceElement[] 并立即校验 activeDispatchSeq == seq，
+                    // 再格式化字符串：这样即使主线程在格式化期间进入 Finished 并清零 activeDispatchSeq，
+                    // 阻塞期间抓到的真实现场栈仍能成功发布给 awaitInFlightCapture，不会误丢。
+                    val rawTrace = if (config.includeStackTrace) {
+                        Looper.getMainLooper().thread.stackTrace
+                    } else {
+                        null
+                    }
+                    val capturedWhileActive = activeDispatchSeq == seq
+                    val published = if (capturedWhileActive) {
+                        val stack = rawTrace?.let(::formatMainThreadStack)
                         inFlightCapture.compareAndSet(claimed, InFlightCapture(seq, stack))
                     } else {
-                        // 消息已切换：撤销占位，让新消息的看门狗可以正常进入抓栈流程
+                        // 消息在 stackTrace 返回前已切换：撤销占位，绝不把事后 Looper.loop 栈归因给该消息
                         inFlightCapture.compareAndSet(claimed, InFlightCapture(IDLE_DISPATCH_SEQ, null))
                         false
                     }
@@ -329,7 +351,7 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
      * 将热点方法附加到 APM 事件中上报。
      */
     private fun onSamplingResult(topMethods: List<StackSamplingProfiler.MethodSample>, sampleCount: Int) {
-        if (topMethods.isEmpty()) {
+        if (!monitoring || topMethods.isEmpty()) {
             return
         }
 
@@ -354,11 +376,10 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
         apmContext?.logger?.d("Stack sampling complete: ${topMethods.size} hot methods in ${sampleCount} samples")
     }
 
-    /** 抓取主线程堆栈，截断到最大长度。 */
-    private fun captureMainThreadStack(): String {
-        val mainThread = Looper.getMainLooper().thread
-        val trace = mainThread.stackTrace
-        return trace.joinToString(LINE_SEPARATOR).take(config.maxStackTraceLength)
+    /** 格式化主线程堆栈并截断到非负最大长度。 */
+    private fun formatMainThreadStack(trace: Array<StackTraceElement>): String {
+        val maxLen = config.maxStackTraceLength.coerceAtLeast(0)
+        return trace.joinToString(LINE_SEPARATOR).take(maxLen)
     }
 
     /**
@@ -410,5 +431,7 @@ class SlowMethodModule(private val config: SlowMethodConfig = SlowMethodConfig()
         private const val CAPTURE_WAIT_SLICE_MS = 1L
         /** 每毫秒纳秒数，用于等待预算换算。 */
         private const val NANOS_PER_MILLI = 1_000_000L
+        /** 自监控 tag：看门狗抓栈异常隔离。 */
+        private const val ERROR_TAG_WATCHDOG = "slow_method_watchdog"
     }
 }

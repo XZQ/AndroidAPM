@@ -143,18 +143,25 @@ class ResourceWaterfall internal constructor(
             // 提取资源大小（从响应头获取）
             record.sizeBytes = extractContentLength(response)
             if (duration >= config.resourceSlowThresholdMs) {
+                val slowFields = mutableMapOf<String, Any?>(
+                    FIELD_URL to url.take(config.maxUrlLength),
+                    FIELD_PAGE_URL to pageUrl.take(config.maxUrlLength),
+                    FIELD_RESOURCE_TYPE to record.resourceType,
+                    FIELD_DURATION_MS to duration,
+                    FIELD_THRESHOLD to config.resourceSlowThresholdMs
+                )
+                if (record.httpStatus > 0) {
+                    slowFields[FIELD_HTTP_STATUS] = record.httpStatus
+                }
+                if (record.sizeBytes > 0L) {
+                    slowFields[FIELD_SIZE_BYTES] = record.sizeBytes
+                }
                 ApmEvent(
                     module = MODULE_WEBVIEW,
                     name = EVENT_SLOW_RESOURCE,
                     kind = ApmEventKind.ALERT,
                     severity = ApmSeverity.WARN, priority = ApmPriority.LOW,
-                    fields = mapOf(
-                        FIELD_URL to url.take(config.maxUrlLength),
-                        FIELD_PAGE_URL to pageUrl.take(config.maxUrlLength),
-                        FIELD_RESOURCE_TYPE to record.resourceType,
-                        FIELD_DURATION_MS to duration,
-                        FIELD_THRESHOLD to config.resourceSlowThresholdMs
-                    )
+                    fields = slowFields
                 )
             } else null
         }
@@ -206,33 +213,29 @@ class ResourceWaterfall internal constructor(
                     it.startTimeMs - earliestStart <= CRITICAL_START_WINDOW_MS)
         }
 
-        // 计算总加载时间（从最早开始到最后结束）
+        // 计算总加载时间（从最早开始到最后结束）与已观测总字节数
         val totalDurationMs = completedRecords.maxOf { it.endTimeMs } -
             completedRecords.minOf { it.startTimeMs }
+        val totalSizeBytes = completedRecords.sumOf { it.sizeBytes }
 
-        // 构建瀑布图统计结果
-        val result = WaterfallResult(
-            pageUrl = url,
-            totalCount = completedRecords.size,
-            slowResources = slowResources,
-            criticalPathResources = criticalPathResources,
-            totalDurationMs = totalDurationMs
+        // 上报瀑布图摘要事件（不构造无读取方的中间 WaterfallResult 对象）
+        val summaryFields = mutableMapOf<String, Any?>(
+            FIELD_PAGE_URL to url.take(config.maxUrlLength),
+            FIELD_TOTAL_COUNT to completedRecords.size,
+            FIELD_SLOW_COUNT to slowResources.size,
+            FIELD_CRITICAL_COUNT to criticalPathResources.size,
+            FIELD_TOTAL_DURATION_MS to totalDurationMs
         )
-
-        // 上报瀑布图摘要事件
+        if (totalSizeBytes > 0L) {
+            summaryFields[FIELD_TOTAL_SIZE_BYTES] = totalSizeBytes
+        }
         report(
             ApmEvent(
                 module = MODULE_WEBVIEW,
                 name = EVENT_RESOURCE_WATERFALL,
                 kind = ApmEventKind.METRIC,
                 severity = ApmSeverity.INFO, priority = ApmPriority.LOW,
-                fields = mapOf(
-                    FIELD_PAGE_URL to url.take(config.maxUrlLength),
-                    FIELD_TOTAL_COUNT to result.totalCount,
-                    FIELD_SLOW_COUNT to slowResources.size,
-                    FIELD_CRITICAL_COUNT to criticalPathResources.size,
-                    FIELD_TOTAL_DURATION_MS to totalDurationMs
-                )
+                fields = summaryFields
             )
         )
     }
@@ -353,9 +356,13 @@ class ResourceWaterfall internal constructor(
         }
         return try {
             val headers = response.responseHeaders ?: return 0L
-            // 遍历响应头查找 Content-Length
-            val contentLength = headers[HEADER_CONTENT_LENGTH] ?: return 0L
-            contentLength.toLongOrNull() ?: 0L
+            // HTTP/2 响应头名常为小写（content-length），按忽略大小写查找。
+            val contentLength = headers[HEADER_CONTENT_LENGTH]
+                ?: headers.entries.firstOrNull { (key, _) ->
+                    key.equals(HEADER_CONTENT_LENGTH, ignoreCase = true)
+                }?.value
+                ?: return 0L
+            contentLength.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         } catch (error: Exception) {
             Apm.recordInternalError(ERROR_TAG_CONTENT_LENGTH, error)
             0L
@@ -404,6 +411,15 @@ class ResourceWaterfall internal constructor(
 
         /** 字段：总耗时。 */
         private const val FIELD_TOTAL_DURATION_MS = "totalDurationMs"
+
+        /** 字段：资源 HTTP 状态码。 */
+        private const val FIELD_HTTP_STATUS = "httpStatus"
+
+        /** 字段：单个资源响应字节数。 */
+        private const val FIELD_SIZE_BYTES = "sizeBytes"
+
+        /** 字段：页面已观测子资源总字节数。 */
+        private const val FIELD_TOTAL_SIZE_BYTES = "totalSizeBytes"
 
         // --- 资源类型常量 ---
         /** 资源类型：脚本。 */

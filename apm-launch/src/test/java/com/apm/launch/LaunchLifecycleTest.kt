@@ -265,6 +265,45 @@ class LaunchLifecycleTest {
         assertFalse(uploader.events.single { it.name == EVENT_COLD_START }.fields.containsKey(FIELD_APP_ON_CREATE_MS))
     }
 
+    /** Without onAppOnCreateEnd, cold_start omits split phases rather than double-counting 100% into both. */
+    @Test
+    fun `cold start omits split phases without app end boundary`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader, phases = true)
+        SystemClock.sleep(BEFORE_ACTIVITY_MS)
+        module.onActivityCreated(Robolectric.buildActivity(Activity::class.java).get(), null)
+        module.onStop()
+        Apm.stop()
+
+        val coldFields = uploader.events.single { it.name == EVENT_COLD_START }.fields
+        assertFalse(coldFields.containsKey(FIELD_APP_CREATE_MS))
+        assertFalse(coldFields.containsKey("phaseActivityCreateMs"))
+    }
+
+    /** ContentProvider duration is subtracted from app_init during bottleneck ranking so providers can win. */
+    @Test
+    fun `bottleneck attribution selects content provider when providers dominate app init`() {
+        val uploader = RecordingUploader()
+        val module = startModule(uploader, phases = true)
+        module.onContentProviderCreateStart(PROVIDER_NAME)
+        SystemClock.sleep(300L)
+        module.onContentProviderCreateEnd(PROVIDER_NAME)
+        SystemClock.sleep(10L)
+        module.onAppOnCreateEnd()
+        SystemClock.sleep(10L)
+        val activity = Robolectric.buildActivity(Activity::class.java).get()
+        module.onActivityCreated(activity, null)
+        SystemClock.sleep(10L)
+        module.onActivityResumed(activity)
+        SystemClock.sleep(10L)
+        firstFrameCallback(module).doFrame(0L)
+        module.onStop()
+        Apm.stop()
+
+        val bottleneck = uploader.events.single { it.name == "launch_bottleneck" }
+        assertEquals("content_provider", bottleneck.fields["bottleneckPhase"])
+    }
+
     /** Initializes a real SDK context then starts one independently controlled Launch run. */
     private fun startModule(
         uploader: RecordingUploader = RecordingUploader(),

@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 
 /**
@@ -70,8 +72,24 @@ class ApmInitProvider : ContentProvider() {
      * @return 配置类的完整类名，未配置时返回 null
      */
     private fun resolveConfigClassName(context: Context): String? {
-        val appInfo = context.applicationInfo
-        val metaData = appInfo.metaData ?: return null
+        // 真实 Android 设备上 Context.getApplicationInfo().metaData 默认为 null，
+        // 必须显式通过 PackageManager 带 GET_META_DATA 查询，查询失败再回退内存副本。
+        val queriedMetaData = try {
+            val packageManager = context.packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager?.getApplicationInfo(
+                    context.packageName,
+                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager?.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+            }
+            appInfo?.metaData
+        } catch (_: Exception) {
+            null
+        }
+        val metaData = queriedMetaData ?: context.applicationInfo?.metaData ?: return null
         // meta-data 键名使用 APM 包名前缀，避免冲突
         return metaData.getString(META_DATA_KEY_CONFIG_CLASS)
     }

@@ -89,6 +89,37 @@ class FileEventStore(
     }
 
     /**
+     * 批量追加事件：单次文件写入（或单次整文件重写），消除每批 N 次 open/write/close。
+     *
+     * @param events 要存储的事件列表
+     */
+    @Synchronized
+    override fun appendBatch(events: List<ApmEvent>) {
+        if (events.isEmpty()) {
+            return
+        }
+        ensureInit()
+        val lines = ArrayList<String>(events.size)
+        var shouldRewrite = false
+        for (event in events) {
+            val line = event.toLineProtocol()
+            lines.add(line)
+            recentLines.addLast(line)
+            while (recentLines.size > effectiveMaxLines) {
+                recentLines.removeFirst()
+            }
+            if (rewriteScheduler.onAppend()) {
+                shouldRewrite = true
+            }
+        }
+        if (shouldRewrite) {
+            rewriteWithRecentLines()
+        } else {
+            eventFile.appendText(lines.joinToString(separator = LINE_BREAK, postfix = LINE_BREAK))
+        }
+    }
+
+    /**
      * 读取最近的事件。返回最新在前。
      */
     @Synchronized

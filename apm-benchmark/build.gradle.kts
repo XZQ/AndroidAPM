@@ -1,5 +1,5 @@
 plugins {
-    alias(libs.plugins.android.library)
+    id("com.apm.android-library")
     alias(libs.plugins.androidx.benchmark)
 }
 
@@ -82,7 +82,7 @@ tasks.register<Exec>("verifyDeviceSoakFromResults") {
             "--budgets",
             deviceSoakBudgets.asFile.absolutePath,
             "--results",
-            file(resultPath).absolutePath,
+            rootProject.file(resultPath).absolutePath,
             "--profile",
             profile
         )
@@ -123,7 +123,7 @@ tasks.register<Exec>("verifyDeviceLabCoverageFromResults") {
         val resultFiles = rawResults.split(',')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
-            .map { file(it) }
+            .map { rootProject.file(it) }
         require(resultFiles.isNotEmpty()) {
             "-PapmDeviceLabResults must contain at least one explicit result path"
         }
@@ -142,19 +142,10 @@ tasks.register<Exec>("verifyDeviceLabCoverageFromResults") {
     }
 }
 
-java {
-    // Benchmark 与 SDK 模块使用相同的 Java 21 编译/测试工具链。
-    toolchain {
-        languageVersion.set(JavaLanguageVersion.of(21))
-    }
-}
-
 android {
     namespace = "com.apm.benchmark"
-    compileSdk = 36
 
     defaultConfig {
-        minSdk = 24
         testInstrumentationRunner = "androidx.benchmark.junit4.AndroidBenchmarkRunner"
         testInstrumentationRunnerArguments["androidx.benchmark.profiling.mode"] = "None"
     }
@@ -163,11 +154,6 @@ android {
 
     // The Benchmark plugin disables coverage, enables AOT compilation, signs with the debug key,
     // and exports measurement JSON/traces; no release buildType override is required.
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
 }
 
 dependencies {

@@ -2,6 +2,7 @@ package com.apm.core.throttle
 
 import com.apm.core.ProcessSessionId
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
  * 动态配置提供者接口。
@@ -111,7 +112,7 @@ class GrayReleaseController(
         if (sampleRate <= 0.0f) {
             return false
         }
-        return bucketForFeatureSubject(feature, subject) < (sampleRate * MODULUS).toInt()
+        return bucketForFeatureSubject(feature, subject) < (sampleRate * MODULUS).roundToInt()
     }
 
     /**
@@ -142,7 +143,7 @@ class GrayReleaseController(
             return false
         }
         // 雪崩哈希取模保证同一用户结果稳定，且消除连续数字/同前缀 ID 的多项式哈希聚集偏差
-        return bucketFor(userId) < (sampleRate * MODULUS).toInt()
+        return bucketFor(userId) < (sampleRate * MODULUS).roundToInt()
     }
 
     /**

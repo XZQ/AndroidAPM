@@ -75,8 +75,8 @@ internal class ExitReasonCollector(
     private val maxTraceBytes: Int = DEFAULT_MAX_TRACE_BYTES,
     /** Session cancellation gate checked before and after potentially slow historical trace reads. */
     private val isActive: () -> Boolean = { true },
-    /** Historical record and normalized event payload, delivered without current runtime rebinding. */
-    private val emit: (ExitRecord, String, ApmSeverity, Map<String, Any?>) -> Unit
+    /** Historical record and normalized event payload; returns false when cancelled so watermark does not advance. */
+    private val emit: (ExitRecord, String, ApmSeverity, Map<String, Any?>) -> Boolean
 ) {
 
     /**
@@ -99,7 +99,10 @@ internal class ExitReasonCollector(
             if (!isActive()) break
             val fields = buildFields(record)
             if (!isActive()) break
-            emit(record, EVENT_APP_EXIT, severityFor(record.reasonCode), fields)
+            if (!emit(record, EVENT_APP_EXIT, severityFor(record.reasonCode), fields)) {
+                // 会话已在锁内终止：不得推进水位，留待下次启动继续上报该退出记录。
+                break
+            }
             newestProcessed = maxOf(newestProcessed, record.timestampMs)
             // 逐条持久化水位：取消或进程死亡后，已交付记录不会在下次启动以新 eventId 重复上报。
             timestampStore.saveLastProcessedMs(newestProcessed)

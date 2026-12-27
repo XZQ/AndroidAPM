@@ -49,6 +49,15 @@ data class RemoteConfigClientConfig(
         }
     }
 
+    /** Avoid exposing the pseudonymous installation value through accidental config logs. */
+    override fun toString(): String {
+        return "RemoteConfigClientConfig(" +
+            "endpoint=$endpoint, appId=$appId, environment=$environment, " +
+            "installationId=<redacted>, refreshIntervalMs=$refreshIntervalMs, " +
+            "connectTimeoutMs=$connectTimeoutMs, readTimeoutMs=$readTimeoutMs, " +
+            "maxResponseBytes=$maxResponseBytes)"
+    }
+
     /** Returns whether an identity is non-blank, bounded UTF-8, and valid for HTTP header transport. */
     private fun isSafeIdentity(value: String, maxBytes: Int): Boolean {
         return value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= maxBytes &&

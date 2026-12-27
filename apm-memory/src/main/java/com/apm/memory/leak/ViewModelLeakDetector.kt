@@ -21,14 +21,20 @@ internal class ViewModelLeakDetector {
      */
     fun checkViewModel(viewModel: ViewModel): LeakResult? {
         val suspectFields = mutableListOf<String>()
-        viewModel.javaClass.declaredFields.forEach { field ->
-            // 设置可访问以读取私有字段
-            field.isAccessible = true
-            val value = runCatching { field.get(viewModel) }.getOrNull() ?: return@forEach
-            // Application 与进程同生命周期（如 AndroidViewModel），仅标记非 Application 的 Context 或 View 引用
-            if ((value is Context && value !is Application) || value is View) {
-                suspectFields += "${field.name}: ${value.javaClass.name}"
+        // 沿继承链遍历至 ViewModel 基类，覆盖 BaseViewModel 中持有的泄漏字段，同时隔离受限字段的反射异常。
+        var type: Class<*>? = viewModel.javaClass
+        while (type != null && type != ViewModel::class.java && type != Any::class.java) {
+            type.declaredFields.forEach { field ->
+                val value = runCatching {
+                    field.isAccessible = true
+                    field.get(viewModel)
+                }.getOrNull() ?: return@forEach
+                // Application 与进程同生命周期（如 AndroidViewModel），仅标记非 Application 的 Context 或 View 引用
+                if ((value is Context && value !is Application) || value is View) {
+                    suspectFields += "${field.name}: ${value.javaClass.name}"
+                }
             }
+            type = type.superclass
         }
         return if (suspectFields.isNotEmpty()) {
             LeakResult(leakClass = viewModel.javaClass.name, type = LeakType.VIEW_MODEL, suspectFields = suspectFields)

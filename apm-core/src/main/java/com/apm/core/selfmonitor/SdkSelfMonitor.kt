@@ -175,9 +175,6 @@ class SdkSelfMonitor(
     /** 丢弃事件计数（限流、队列满等）。 */
     private val dropCount = AtomicLong(0L)
 
-    /** Dispatcher high-water drops caused specifically by per-module isolation. */
-    private val dispatcherModuleIsolationDropCount = AtomicLong(0L)
-
     /** Per-reason loss counters indexed by stable enum ordinal. */
     private val dropReasonCounts = Array(SdkDropReason.values().size) { AtomicLong(0L) }
 
@@ -299,7 +296,6 @@ class SdkSelfMonitor(
      * @param priority priority of the isolated event
      */
     fun recordDispatcherModuleIsolationDrop(priority: ApmPriority = ApmPriority.NORMAL) {
-        dispatcherModuleIsolationDropCount.incrementAndGet()
         recordDrop(priority, SdkDropReason.DISPATCHER_MODULE_ISOLATION)
     }
 
@@ -373,10 +369,10 @@ class SdkSelfMonitor(
         // 读取并重置计数器
         val emit = emitCount.getAndSet(0L)
         val drop = dropCount.getAndSet(0L)
-        val dispatcherIsolationDrops = dispatcherModuleIsolationDropCount.getAndSet(0L)
         val reasonDrops = SdkDropReason.values().associate { reason ->
             reason.name to dropReasonCounts[reason.ordinal].getAndSet(0L)
         }
+        val dispatcherIsolationDrops = reasonDrops[SdkDropReason.DISPATCHER_MODULE_ISOLATION.name] ?: 0L
         val priorityDrops = ApmPriority.values().associate { priority ->
             priority.name to dropPriorityCounts[priority.ordinal].getAndSet(0L)
         } + (UNATTRIBUTED_PRIORITY to unattributedDropPriorityCount.getAndSet(0L))
@@ -424,7 +420,7 @@ class SdkSelfMonitor(
 
     /** Returns the current-period dispatcher module-isolation drop count without resetting it. */
     fun getTotalDispatcherModuleIsolationDropCount(): Long =
-        dispatcherModuleIsolationDropCount.get()
+        getDropCount(SdkDropReason.DISPATCHER_MODULE_ISOLATION)
 
     /** Returns the current-period count for one stable loss reason without resetting it. */
     fun getDropCount(reason: SdkDropReason): Long = dropReasonCounts[reason.ordinal].get()

@@ -243,6 +243,21 @@ class PiiSanitizerTest {
         assertEquals("13812345678", event.fields["phone"])
     }
 
+    /** Bare `session=` query parameters must be redacted alongside `session_id=` / `session-id=`. */
+    @Test
+    fun `url token rule redacts bare session query parameter`() {
+        val event = createEvent(
+            fields = mapOf(
+                "url" to "https://api.example.com/data?session=abc123&session_id=def456&id=5"
+            )
+        )
+        val result = sanitizer.sanitize(event)
+        assertEquals(
+            "https://api.example.com/data?session=***&session_id=***&id=5",
+            result.fields["url"]
+        )
+    }
+
     /** Separator and case variants of exact auth fields remain protected without matching author. */
     @Test
     fun `fixed seed auth field variants are redacted without author false positive`() {

@@ -16,6 +16,7 @@ import com.apm.core.throttle.DynamicEventPolicy
 import com.apm.core.throttle.DynamicConfigProvider
 import com.apm.uploader.ApmUploader
 import com.apm.uploader.RetryPolicy
+import com.apm.uploader.RetryingApmUploader
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ScheduledExecutorService
@@ -385,7 +386,7 @@ internal class ApmDispatcher(
             }
             // Worker release runs concurrently without admissionLock; if capacity just cleared,
             // retry offer before evicting any lower-priority event.
-            if (!needsQueueSlot && bytesToFree <= 0L && offerTracked(queued)) {
+            if (queue.remainingCapacity() > 0 && hasByteCapacity(queued.estimatedBytes) && offerTracked(queued)) {
                 return
             }
             val selectedVictims = selectEvictionVictims(
@@ -411,6 +412,9 @@ internal class ApmDispatcher(
                 if (offerTracked(queued)) {
                     return
                 }
+            } else if (offerTracked(queued)) {
+                // Worker may have drained a batch while scanning victims.
+                return
             }
 
             val reason = if (!hasByteCapacity(queued.estimatedBytes)) {
@@ -640,7 +644,23 @@ internal class ApmDispatcher(
             }
             val sanitizedEvent = piiSanitizer?.sanitize(frozenEvent) ?: frozenEvent
             val appendResult = EventDeliveryBarrier.handoff({ deliveryClosed }) {
-                store.appendWithResult(sanitizedEvent)
+                val result = store.appendWithResult(sanitizedEvent)
+                // Under StorageType.FILE, UploaderFactory wraps the transport in non-blocking
+                // RetryingApmUploader; hand off immediately so critical events are still uploaded
+                // without ever performing blocking network IO on the crash/ANR thread.
+                if (result.acceptedEventCount > 0 &&
+                    persistentUploadWorker == null &&
+                    uploader is RetryingApmUploader
+                ) {
+                    try {
+                        if (!uploader.upload(sanitizedEvent)) {
+                            selfMonitor?.recordDrop(sanitizedEvent.priority, SdkDropReason.UPLOADER_REJECTED)
+                        }
+                    } catch (error: Exception) {
+                        Apm.recordInternalError(ERROR_PROCESS_EVENT, error)
+                    }
+                }
+                result
             } ?: run {
                 recordClosedDelivery(frozenEvent)
                 return false
@@ -689,6 +709,10 @@ internal class ApmDispatcher(
                 processBatch(drainBuffer, persistBuffer)
             } catch (error: Exception) {
                 Apm.recordInternalError(ERROR_WORKER_BATCH, error)
+            } finally {
+                // Release drained event/closure references immediately before the next idle poll.
+                drainBuffer.clear()
+                persistBuffer.clear()
             }
 
             // 更新队列积压快照供自监控上报
@@ -724,7 +748,7 @@ internal class ApmDispatcher(
                     // Sanitize original names/values once, before statistics can change their type.
                     val sanitized = sanitizeForDelivery(resolved)
                     val expanded = measureDispatcherStage(DispatcherStage.AGGREGATE) {
-                        aggregator.process(sanitized)
+                        aggregator.processFrozen(sanitized)
                     }
                     for (event in expanded) {
                         processResolvedEvent(event, toPersist, alreadySanitized = true)
@@ -840,8 +864,19 @@ internal class ApmDispatcher(
      * 排空队列 → 刷出聚合器残留 → 关闭上传与存储。
      */
     fun shutdown() {
+        // Stop and await any in-flight periodic aggregation flush before closing queue admission,
+        // so buckets already popped by flushExpired() can still enqueue instead of dropping.
+        shutdownPhase("aggregation executor") {
+            aggregationExecutor?.let { executor ->
+                executor.shutdownNow()
+                try {
+                    executor.awaitTermination(AGGREGATION_SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
         shutdown = true
-        shutdownPhase("aggregation executor") { aggregationExecutor?.shutdownNow() }
 
         // 通知 worker 排空队列后退出
         running = false
@@ -1199,6 +1234,9 @@ internal class ApmDispatcher(
 
         /** worker 空闲时的队列轮询超时（毫秒），决定关闭响应延迟。 */
         private const val WORKER_POLL_MS = 100L
+
+        /** Bounded wait for an in-flight periodic aggregation flush before closing admission. */
+        private const val AGGREGATION_SHUTDOWN_TIMEOUT_MS = 500L
 
         /** Stable internal-error prefix for isolated dispatcher shutdown phases. */
         private const val SHUTDOWN_ERROR_TAG_PREFIX = "dispatcher_shutdown_"

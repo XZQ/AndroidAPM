@@ -2,6 +2,7 @@
 // repositories, and optional PGP signing. The root subprojects and the apm-plugin included build
 // both apply it so the ~50 lines of signing/repository policy live in one place.
 
+import java.io.File
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.plugins.signing.SigningExtension
@@ -14,16 +15,24 @@ plugins {
 val projectUrl = "https://github.com/XZQ/AndroidAPM"
 val projectScmConnection = "scm:git:git://github.com/XZQ/AndroidAPM.git"
 
+// Both the root build and the included apm-plugin build resolve to the same repository root
+// candidate directory when -PapmReleaseRepository is omitted.
+val repositoryRootDir = if (rootProject.projectDir.name == "apm-plugin") {
+    rootProject.projectDir.parentFile
+} else {
+    rootProject.projectDir
+}
 val releaseRepositoryPath = providers.gradleProperty("apmReleaseRepository")
-    .orElse(
-        rootProject.layout.buildDirectory.dir("release-candidate/repository")
-            .map { it.asFile.absolutePath },
-    )
+    .orElse(File(repositoryRootDir, "build/release-candidate/repository").absolutePath)
 val requireReleaseSigning = providers.gradleProperty("apmRequireSigning")
     .map(String::toBoolean)
     .orElse(false)
+val inMemorySigningKey = providers.environmentVariable("SIGNING_KEY")
+    .orNull
+    ?.takeIf(String::isNotBlank)
+val inMemorySigningPassword = providers.environmentVariable("SIGNING_PASSWORD").orNull
 val hasSigningKey = providers.gradleProperty("signing.keyId").isPresent ||
-    !System.getenv("SIGNING_KEY").isNullOrBlank()
+    inMemorySigningKey != null
 val externalReleaseRepositoryUrl = providers.gradleProperty("apmExternalRepositoryUrl")
     .orElse(providers.environmentVariable("APM_RELEASE_REPOSITORY_URL"))
     .orNull
@@ -111,10 +120,9 @@ extensions.configure<PublishingExtension>("publishing") {
 // Sign only when a key is configured: local development and keyless CI publishToMavenLocal stay unsigned.
 if (hasSigningKey) {
     extensions.configure<SigningExtension>("signing") {
-        val inMemoryKey = System.getenv("SIGNING_KEY")
-        if (inMemoryKey != null) {
-            // CI injects the PGP key pair through environment variables.
-            useInMemoryPgpKeys(inMemoryKey, System.getenv("SIGNING_PASSWORD"))
+        if (inMemorySigningKey != null) {
+            // CI injects the PGP key pair through environment variables; blank SIGNING_KEY falls back to keyring.
+            useInMemoryPgpKeys(inMemorySigningKey, inMemorySigningPassword)
         }
         sign(extensions.getByType(PublishingExtension::class.java).publications)
     }

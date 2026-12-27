@@ -6,6 +6,7 @@ import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Label
 import org.objectweb.asm.commons.AdviceAdapter
+import org.objectweb.asm.tree.MethodNode
 import org.gradle.api.logging.Logging
 import java.io.File
 import java.io.FileOutputStream
@@ -35,6 +36,8 @@ object ApmClassTransformer {
     private const val METHOD_DESC = "(Ljava/lang/String;)V"
     /** 点分包名分隔符。 */
     private const val PACKAGE_SEPARATOR = '.'
+    /** 内部类分隔符，确保排除外部类时一并排除其匿名类与内部类。 */
+    private const val INNER_CLASS_SEPARATOR = '$'
     /** Catch-all handler 栈中的异常类型（JVM 内部格式）。 */
     private const val JAVA_LANG_THROWABLE = "java/lang/Throwable"
     /** 逐条输出插桩失败告警的上限，超过后只输出一次汇总，避免异常字节码刷屏构建日志。 */
@@ -99,10 +102,12 @@ object ApmClassTransformer {
         if (!normalizedClassName.startsWith(exclude)) {
             return false
         }
-        // 带尾点的排除项维持历史前缀语义；不带尾点必须命中包边界才排除。
-        return exclude.endsWith(PACKAGE_SEPARATOR) ||
-            exclude.length == normalizedClassName.length ||
-            normalizedClassName[exclude.length] == PACKAGE_SEPARATOR
+        // 带尾点的排除项维持历史前缀语义；不带尾点必须命中包边界或内部类边界（$）才排除。
+        if (exclude.endsWith(PACKAGE_SEPARATOR) || exclude.length == normalizedClassName.length) {
+            return true
+        }
+        val boundary = normalizedClassName[exclude.length]
+        return boundary == PACKAGE_SEPARATOR || boundary == INNER_CLASS_SEPARATOR
     }
 
     /**
@@ -113,6 +118,9 @@ object ApmClassTransformer {
      * @param outputJar 输出 jar 文件。
      * @param config 插件配置。
      */
+    @Deprecated(
+        message = "AGP instrumentation uses createClassVisitor via AsmClassVisitorFactory; transformJar has no production callers and is scheduled for removal in 0.3.0."
+    )
     fun transformJar(inputJar: File, outputJar: File, config: ApmSlowMethodExtension) {
         loggedTransformFailures.set(0)
         JarFile(inputJar).use { jarFile ->
@@ -147,6 +155,9 @@ object ApmClassTransformer {
      * @param outputDir 输出目录。
      * @param config 插件配置。
      */
+    @Deprecated(
+        message = "AGP instrumentation uses createClassVisitor via AsmClassVisitorFactory; transformDirectory has no production callers and is scheduled for removal in 0.3.0."
+    )
     fun transformDirectory(inputDir: File, outputDir: File, config: ApmSlowMethodExtension) {
         loggedTransformFailures.set(0)
         outputDir.mkdirs()
@@ -260,18 +271,25 @@ object ApmClassTransformer {
          * 访问方法并为可插桩方法创建 AdviceAdapter。
          */
         override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<String>?): MethodVisitor? {
-            val mv = super.visitMethod(access, name, descriptor, signature, exceptions)
-            // 跳过构造函数、静态初始化块和合成的 acc\$ 方法
-            if (name == "<init>" || name == "<clinit>" || name.contains("$")) {
+            val mv = super.visitMethod(access, name, descriptor, signature, exceptions) ?: return null
+            // 跳过构造函数、静态初始化块以及编译器生成的 synthetic/bridge 方法（含 lambda/$default/accessor），
+            // 但保留非 synthetic 的 Kotlin internal 方法（其 JVM 名称含 $<module>）。
+            if (name == "<init>" || name == "<clinit>" ||
+                (access and (Opcodes.ACC_SYNTHETIC or Opcodes.ACC_BRIDGE)) != 0
+            ) {
                 return mv
             }
             // 跳过 abstract/native 方法（无方法体）
             if (access and Opcodes.ACC_ABSTRACT != 0 || access and Opcodes.ACC_NATIVE != 0) {
                 return mv
             }
+            // 通过 MethodNode 缓冲本方法指令：将新增 catch-all 追加到 tryCatchBlocks 末尾，
+            // accept(mv) 时仍按 ASM 契约在所有 label 之前发射全部 visitTryCatchBlock。
+            val methodNode = MethodNode(api, access, name, descriptor, signature, exceptions)
             return ApmMethodVisitor(
                 api = api,
-                methodVisitor = mv,
+                downstream = mv,
+                methodNode = methodNode,
                 access = access,
                 name = name,
                 descriptor = descriptor,
@@ -298,14 +316,17 @@ object ApmClassTransformer {
      */
     private class ApmMethodVisitor(
         api: Int,
-        methodVisitor: MethodVisitor,
+        /** 真正接收合法顺序事件流的下游 MethodVisitor。 */
+        private val downstream: MethodVisitor,
+        /** 缓冲单个方法字节码与异常表顺序的 MethodNode。 */
+        private val methodNode: MethodNode,
         access: Int,
         /** 方法名。 */
         private val name: String,
         descriptor: String,
         /** 所属类名。 */
         private val className: String
-    ) : AdviceAdapter(api, methodVisitor, access, name, descriptor) {
+    ) : AdviceAdapter(api, methodNode, access, name, descriptor) {
 
         /** 方法签名（className#methodName+descriptor 格式）。 */
         private val methodSignature = "$className#$name$descriptor"
@@ -376,6 +397,12 @@ object ApmClassTransformer {
             emitMethodExit()
             mv.visitInsn(Opcodes.ATHROW)
             super.visitMaxs(maxStack, maxLocals)
+        }
+
+        /** Replays buffered method with valid ASM try-catch-before-label ordering to [downstream]. */
+        override fun visitEnd() {
+            super.visitEnd()
+            methodNode.accept(downstream)
         }
     }
 }

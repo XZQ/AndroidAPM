@@ -333,6 +333,50 @@ class PersistentUploadWorkerTest {
         }
     }
 
+    /** Single-event uploaders must acknowledge prior successes and release unattempted peers without bumping retry count. */
+    @Test
+    fun `single event uploader acknowledges succeeded items and releases unattempted peers`() {
+        val store = FakePendingStore(
+            mutableListOf(
+                PendingEvent(41L, event("first"), 0),
+                PendingEvent(42L, event("second"), 0),
+                PendingEvent(43L, event("third"), 0)
+            )
+        )
+        val failedAttempt = CountDownLatch(1)
+        val uploader = object : com.apm.uploader.ApmUploader {
+            /** Accepts the first event and fails on the second to exercise partial single-event progress. */
+            override fun upload(event: ApmEvent): Boolean {
+                if (event.name == "first") {
+                    return true
+                }
+                failedAttempt.countDown()
+                return false
+            }
+        }
+        val worker = PersistentUploadWorker(
+            store = store,
+            uploader = uploader,
+            retryPolicy = RetryPolicy(maxRetries = 2, baseDelayMs = RETRY_DELAY_MS),
+            batchSize = 3,
+            logger = NoOpLogger,
+            selfMonitor = null
+        )
+        try {
+            assertTrue(failedAttempt.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertTrue(store.deleted.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertTrue(store.markedRetry.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertTrue(store.released.await(TEST_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            val remainingById = synchronized(store) { store.rows.associateBy(PendingEvent::id) }
+            // Row 41 succeeded and was acknowledged; row 42 failed once; row 43 was never attempted.
+            assertFalse(41L in remainingById)
+            assertEquals(1, remainingById[42L]?.retryCount)
+            assertEquals(0, remainingById[43L]?.retryCount)
+        } finally {
+            worker.shutdown()
+        }
+    }
+
     /**
      * Creates a test event.
      *

@@ -122,6 +122,26 @@ class ResourceWaterfallTest {
         assertEquals("script", types["https://example.test/app.js#module"])
     }
 
+    /** Lowercase HTTP/2 content-length and HTTP status code are extracted into the ResourceRecord. */
+    @Test
+    fun `resource end extracts case insensitive content length and http status`() {
+        val waterfall = ResourceWaterfall(WebviewConfig(maxTrackedResources = 8, resourceSlowThresholdMs = 60_000L))
+        waterfall.onResourceStart(PAGE_URL, TestResourceRequest(RESOURCE_URL))
+        val response = android.webkit.WebResourceResponse(
+            "application/javascript",
+            "UTF-8",
+            200,
+            "OK",
+            mapOf("content-length" to "4096"),
+            java.io.ByteArrayInputStream(ByteArray(0))
+        )
+        waterfall.onResourceEnd(PAGE_URL, RESOURCE_URL, response)
+
+        val record = records(waterfall).single()
+        assertEquals(200, record.httpStatus)
+        assertEquals(4096L, record.sizeBytes)
+    }
+
     /** Reads the private retained records to verify memory bounds without adding a production API. */
     @Suppress("UNCHECKED_CAST")
     private fun records(waterfall: ResourceWaterfall): List<ResourceRecord> {

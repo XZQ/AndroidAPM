@@ -46,6 +46,16 @@ def _require_positive_number(value: Any, label: str) -> float:
     return result
 
 
+def _require_non_negative_number(value: Any, label: str) -> float:
+    """Return a finite non-negative number (e.g., zero-allocation hot-path counts)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BudgetVerificationError(f"{label} must be a number")
+    result = float(value)
+    if not math.isfinite(result) or result < 0:
+        raise BudgetVerificationError(f"{label} must be finite and non-negative")
+    return result
+
+
 def load_budgets(path: Path) -> dict[str, dict[str, float]]:
     """Load and validate the checked-in release-budget contract."""
     try:
@@ -72,7 +82,7 @@ def load_budgets(path: Path) -> dict[str, dict[str, float]]:
             "maxMedianTimeNs": _require_positive_number(
                 budget.get("maxMedianTimeNs"), f"{key}.maxMedianTimeNs"
             ),
-            "maxMedianAllocationCount": _require_positive_number(
+            "maxMedianAllocationCount": _require_non_negative_number(
                 budget.get("maxMedianAllocationCount"),
                 f"{key}.maxMedianAllocationCount",
             ),
@@ -96,10 +106,17 @@ def _is_emulator(document: dict[str, Any], benchmarks: list[Any]) -> bool:
     )
 
 
-def _metric_median(metrics: dict[str, Any], metric_name: str, key: str) -> float:
-    """Read a finite positive AndroidX median for one required metric."""
+def _metric_median(
+    metrics: dict[str, Any],
+    metric_name: str,
+    key: str,
+    *,
+    allow_zero: bool = False,
+) -> float:
+    """Read a finite AndroidX median for one required metric."""
     metric = _require_mapping(metrics.get(metric_name), f"{key}.metrics.{metric_name}")
-    return _require_positive_number(metric.get("median"), f"{key}.{metric_name}.median")
+    validator = _require_non_negative_number if allow_zero else _require_positive_number
+    return validator(metric.get("median"), f"{key}.{metric_name}.median")
 
 
 def load_measurements(path: Path, allow_emulator: bool) -> dict[str, BenchmarkMeasurement]:
@@ -131,7 +148,9 @@ def load_measurements(path: Path, allow_emulator: bool) -> dict[str, BenchmarkMe
         measurements[key] = BenchmarkMeasurement(
             key=key,
             median_time_ns=_metric_median(metrics, "timeNs", key),
-            median_allocation_count=_metric_median(metrics, "allocationCount", key),
+            median_allocation_count=_metric_median(
+                metrics, "allocationCount", key, allow_zero=True
+            ),
         )
     return measurements
 

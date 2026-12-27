@@ -89,6 +89,7 @@ class MemoryConfigTest {
     }
 
     /** 默认启用 OOM 监控但关闭 Hprof dump。 */
+    @Suppress("DEPRECATION")
     @Test
     fun `default oom monitor on but hprof dump off`() {
         val config = MemoryConfig()
@@ -98,6 +99,7 @@ class MemoryConfigTest {
     }
 
     /** 自定义参数应正确覆盖默认值。 */
+    @Suppress("DEPRECATION")
     @Test
     fun `custom values override defaults`() {
         val config = MemoryConfig(

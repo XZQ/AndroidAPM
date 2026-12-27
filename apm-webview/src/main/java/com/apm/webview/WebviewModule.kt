@@ -151,23 +151,26 @@ class WebviewModule(private val config: WebviewConfig = WebviewConfig()) : ApmMo
         val monitoringClient = MonitoringWebViewClient(this, webViewClient)
         val monitoringChrome = MonitoringWebChromeClient(this, webChromeClient)
         // Store metadata before assignment so an immediate stop can restore it.
-        // 捕获安装线程 Looper：WebView 的 setWebViewClient/setWebChromeClient 强制创建线程，
-        // 卸载若发生在其他线程（如 stop/撤回在工作线程）须 post 回该线程恢复。
+        // Hold weak refs to the monitoring wrappers (which retain host delegates while attached to
+        // webView) so WeakHashMap values never keep an Activity-capturing hostClient/WebView alive.
         val installLooper = Looper.myLooper()
         synchronized(installations) {
             installations[webView] = Installation(
-                hostClient = webViewClient,
-                hostChrome = webChromeClient,
-                monitoringClient = monitoringClient,
-                monitoringChrome = monitoringChrome,
+                monitoringClientRef = java.lang.ref.WeakReference(monitoringClient),
+                monitoringChromeRef = java.lang.ref.WeakReference(monitoringChrome),
                 looper = installLooper
             )
         }
+        var clientAssigned = false
         try {
             webView.webViewClient = monitoringClient
+            clientAssigned = true
             webView.webChromeClient = monitoringChrome
         } catch (error: RuntimeException) {
-            // 安装异常（如非 UI 线程调用）时回滚注册记录，防止遗留失真状态。
+            // 安装异常（如非 UI 线程调用或第二个 setter 抛错）时回滚已写入的 client 与注册记录。
+            if (clientAssigned) {
+                runCatching { webView.webViewClient = webViewClient }
+            }
             synchronized(installations) { installations.remove(webView) }
             throw error
         }
@@ -192,14 +195,24 @@ class WebviewModule(private val config: WebviewConfig = WebviewConfig()) : ApmMo
         // 在安装线程执行。跨线程卸载时用弱引用 post 回安装线程，避免慢队列长期强引用宿主视图。
         val restore = Runnable {
             val targetView = webViewRef.get() ?: return@Runnable
+            // 跨线程 post 排队期间若该 WebView 已重新 install，严禁覆盖新安装的 client（API 24-25 尤为关键）。
+            if (synchronized(installations) { installations.containsKey(targetView) }) {
+                return@Runnable
+            }
             try {
+                val monitoringClient = installation.monitoringClientRef.get()
+                val monitoringChrome = installation.monitoringChromeRef.get()
                 // API 26+ can avoid overwriting a client the host replaced after
                 // installation. API 24-25 lacks public getters, so restore directly.
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || targetView.webViewClient === installation.monitoringClient) {
-                    targetView.webViewClient = installation.hostClient
+                if (monitoringClient != null &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || targetView.webViewClient === monitoringClient)
+                ) {
+                    targetView.webViewClient = monitoringClient.delegate
                 }
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || targetView.webChromeClient === installation.monitoringChrome) {
-                    targetView.webChromeClient = installation.hostChrome
+                if (monitoringChrome != null &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || targetView.webChromeClient === monitoringChrome)
+                ) {
+                    targetView.webChromeClient = monitoringChrome.delegate
                 }
             } catch (error: Exception) {
                 Apm.recordInternalError(ERROR_TAG_UNINSTALL, error)
@@ -556,16 +569,12 @@ class WebviewModule(private val config: WebviewConfig = WebviewConfig()) : ApmMo
         var active = true
     }
 
-    /** Clients associated with one explicit WebView installation. */
-    private data class Installation(
-        /** Original navigation client. */
-        val hostClient: WebViewClient,
-        /** Original chrome client. */
-        val hostChrome: WebChromeClient,
-        /** Assigned monitoring navigation client. */
-        val monitoringClient: MonitoringWebViewClient,
-        /** Assigned monitoring chrome client. */
-        val monitoringChrome: MonitoringWebChromeClient,
+    /** Clients associated with one explicit WebView installation (held weakly to avoid Activity leaks). */
+    private class Installation(
+        /** Weak reference to the assigned monitoring navigation client (retains host delegate while attached). */
+        val monitoringClientRef: java.lang.ref.WeakReference<MonitoringWebViewClient>,
+        /** Weak reference to the assigned monitoring chrome client (retains host delegate while attached). */
+        val monitoringChromeRef: java.lang.ref.WeakReference<MonitoringWebChromeClient>,
         /** Install-thread looper used to restore clients on the WebView's own thread; null when absent. */
         val looper: Looper?
     )

@@ -1,5 +1,5 @@
 plugins {
-    id("org.jetbrains.kotlin.jvm") version libs.versions.kotlin
+    alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.binary.compatibility.validator)
     // 发布元数据、候选/外部仓库与可选签名由共享 convention plugin 提供，与主构建同一份策略。
     id("com.apm.release-publish")
@@ -29,7 +29,6 @@ dependencies {
     implementation("com.android.tools.build:gradle:${libs.versions.agp.get()}")
     implementation(libs.asm)
     implementation(libs.asm.commons)
-    implementation(kotlin("stdlib"))
     testImplementation(libs.junit)
 }
 

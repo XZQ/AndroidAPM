@@ -162,7 +162,7 @@ class BatteryModuleTest {
             isAccessible = true
         }
         @Suppress("UNCHECKED_CAST")
-        val timestamps = timestampsField.get(module) as java.util.concurrent.ConcurrentLinkedQueue<Long>
+        val timestamps = timestampsField.get(module) as Collection<Long>
 
         // 连续快速 schedule：钳制后的 1s 窗口内所有时间戳都应保留，达到阈值即触发洪泛并清空
         repeat(ALARM_FLOOD_TEST_THRESHOLD) { module.onAlarmScheduled() }
@@ -190,6 +190,43 @@ class BatteryModuleTest {
         module.onBatteryLevelChanged(89) { drop, _, level -> observedDrops += drop to level }
 
         assertEquals(listOf(6 to 89), observedDrops)
+    }
+
+    /** Un-released dynamic WakeLock/GPS tags stay bounded at capacity and alert once per session. */
+    @Test
+    fun `active wakelock and gps sessions stay bounded and alert once per session`() {
+        val module = BatteryModule(
+            BatteryConfig(
+                wakeLockThresholdMs = 0L,
+                gpsThresholdMs = 0L,
+                enableCpuMonitor = false
+            )
+        )
+        BatteryModule::class.java.getDeclaredField("started").apply { isAccessible = true }.setBoolean(module, true)
+        repeat(300) { index ->
+            module.onWakeLockAcquired("wl-$index")
+            module.onGpsStarted("gps-$index")
+        }
+        val wakeLocks = BatteryModule::class.java.getDeclaredField("activeWakeLocks")
+            .apply { isAccessible = true }.get(module) as Map<*, *>
+        val gpsSessions = BatteryModule::class.java.getDeclaredField("activeGpsSessions")
+            .apply { isAccessible = true }.get(module) as Map<*, *>
+        assertEquals(256, wakeLocks.size)
+        assertEquals(256, gpsSessions.size)
+
+        // First periodic check marks every overdue session as alerted so later ticks do not spam.
+        val checkWakeLocks = BatteryModule::class.java.getDeclaredMethod("checkWakeLocks").apply { isAccessible = true }
+        val checkGps = BatteryModule::class.java.getDeclaredMethod("checkGpsSessions").apply { isAccessible = true }
+        checkWakeLocks.invoke(module)
+        checkGps.invoke(module)
+
+        val alertedField = wakeLocks.values.first()!!.javaClass.getDeclaredField("alerted").apply { isAccessible = true }
+        assertTrue(wakeLocks.values.all { alertedField.getBoolean(it) })
+        assertTrue(gpsSessions.values.all { alertedField.getBoolean(it) })
+
+        // Re-acquiring a tag creates a fresh unalerted session.
+        module.onWakeLockAcquired("wl-299")
+        assertFalse(alertedField.getBoolean(wakeLocks["wl-299"]))
     }
 
     companion object {

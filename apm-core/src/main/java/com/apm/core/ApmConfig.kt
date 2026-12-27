@@ -10,6 +10,7 @@ import com.apm.model.SerializationFormat
 import com.apm.uploader.ApmUploader
 import com.apm.uploader.HttpHeaderProvider
 import com.apm.uploader.LogcatApmUploader
+import com.apm.uploader.RetryingApmUploader
 import java.net.URI
 
 /** 进程策略：控制 APM 在哪些进程中初始化。 */
@@ -241,6 +242,14 @@ data class ApmConfig(
 internal fun ApmConfig.validateForRuntime(occurrenceContext: ApmOccurrenceContext? = null) {
     require(initialCollectionConsent != CollectionConsent.DENIED) {
         "APM collection consent is denied"
+    }
+    // Fail closed before diagnostics/SQLite creation: RetryingApmUploader acknowledges on in-memory
+    // enqueue, which would cause PersistentUploadWorker to delete undelivered SQLite rows.
+    require(storageType != StorageType.SQLITE || uploader !is RetryingApmUploader) {
+        "RetryingApmUploader must not be combined with the durable SQLite outbox: " +
+            "upload() only accepts into a bounded memory queue, and the persistent " +
+            "worker would delete durable rows before delivery. Pass the raw transport " +
+            "via ApmConfig.uploader (the persistent worker owns retries)."
     }
     if (serializationFormat == SerializationFormat.PROTOBUF_ENVELOPE_V3) {
         require(occurrenceContext?.hasStrictOccurrenceIdentity() == true) {

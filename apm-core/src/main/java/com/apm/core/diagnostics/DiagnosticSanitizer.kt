@@ -26,7 +26,12 @@ internal object DiagnosticSanitizer {
             "${match.groupValues[1]}%3D$REDACTED_VALUE"
         }
         val redacted = CREDENTIAL_PATTERN.replace(withoutEncoded) { match ->
-            "${match.groupValues[1]}${match.groupValues[2]}${match.groupValues[3]}$REDACTED_VALUE${match.groupValues[5]}"
+            val quote = match.groupValues[3]
+            if (quote.isNotEmpty()) {
+                "${match.groupValues[1]}${match.groupValues[2]}$quote$REDACTED_VALUE$quote"
+            } else {
+                "${match.groupValues[1]}${match.groupValues[2]}$REDACTED_VALUE"
+            }
         }
         val truncated = truncate(redacted, MAX_MESSAGE_CHARS)
         return if (preTruncated && !truncated.endsWith(TRUNCATED_SUFFIX)) {
@@ -92,13 +97,13 @@ internal object DiagnosticSanitizer {
         return digest.take(HASH_PREFIX_BYTES).joinToString(separator = "") { byte -> "%02x".format(byte) }
     }
 
-    /** Generic credential-shaped JSON, query, and form key/value pairs. */
+    /** Generic credential-shaped JSON, query, and form key/value pairs (quoted values consume spaces/delimiters). */
     private val CREDENTIAL_PATTERN = Regex(
-        pattern = "(?i)([\"']?(?:token|access[_-]?token|refresh[_-]?token|password|api[_-]?key|client[_-]?secret|secret)[\"']?)(\\s*[:=]\\s*)([\"']?)([^\"'&;\\s,}]+)([\"']?)"
+        pattern = "(?i)([\"']?(?:token|access[_-]?token|refresh[_-]?token|password|api[_-]?key|client[_-]?secret|secret)[\"']?)(\\s*[:=]\\s*)(?:([\"'])[^\"'\\r\\n]*\\3|[^\"'&;\\s,}\\r\\n]+)"
     )
-    /** URL-encoded credential key/value pairs. */
+    /** URL-encoded credential key/value pairs (consumes percent-encoded payload chars until %26/%23/%0A/%0D or delimiter). */
     private val ENCODED_CREDENTIAL_PATTERN = Regex(
-        pattern = "(?i)((?:token|access(?:_|%5F|-)?token|refresh(?:_|%5F|-)?token|password|api(?:_|%5F|-)?key|client(?:_|%5F|-)?secret|secret))%3D([^&%\\s]+)"
+        pattern = "(?i)((?:token|access(?:_|%5F|-)?token|refresh(?:_|%5F|-)?token|password|api(?:_|%5F|-)?key|client(?:_|%5F|-)?secret|secret))%3D((?:(?!(?i)%26|%23|%0[ad])[^&\\s#])+)"
     )
     /**
      * Sensitive HTTP headers whose entire value must be removed.

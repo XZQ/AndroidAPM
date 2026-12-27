@@ -60,6 +60,7 @@ internal object UploaderFactory {
                 maxRetries = if (config.enableRetry) config.maxRetries else 0,
                 baseDelayMs = config.retryBaseDelayMs
             ),
+            batchSize = config.uploadBatchSize.coerceAtLeast(1),
             logger = uploaderLogger
         )
     }

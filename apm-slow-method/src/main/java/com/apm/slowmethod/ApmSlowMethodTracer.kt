@@ -71,6 +71,10 @@ object ApmSlowMethodTracer {
     /** 热点方法最大记录数，防止内存泄漏。 */
     private var maxHotMethods: Int = DEFAULT_MAX_HOT_METHODS
 
+    /** 会话代数：每次 init()/disable() 递增，确保停用期间残留的 ThreadLocal 帧栈在重启后自动作废。 */
+    @Volatile
+    private var sessionGeneration: Int = 0
+
     /**
      * 初始化 Tracer。
      * 由 SlowMethodModule.onStart() 调用。
@@ -81,12 +85,14 @@ object ApmSlowMethodTracer {
     fun init(thresholdMs: Long, maxHotMethods: Int = DEFAULT_MAX_HOT_METHODS) {
         this.thresholdMs = thresholdMs
         this.maxHotMethods = maxHotMethods
+        this.sessionGeneration++
         this.enabled = true
     }
 
     /** 禁用 Tracer。 */
     fun disable() {
         enabled = false
+        sessionGeneration++
     }
 
     /**
@@ -111,7 +117,16 @@ object ApmSlowMethodTracer {
         if (!enabled) {
             return
         }
-        getOrCreateFrames().push(methodSignature, ApmClock.monotonicTimeNanos())
+        val gen = sessionGeneration
+        val frames = getOrCreateFrames(gen)
+        // 重入保护：reportSlowMethod -> Apm.emit -> 宿主已插桩 BizContextProvider 时跳过递归追踪。
+        if (frames.reporting) {
+            return
+        }
+        if (frames.generation != gen) {
+            frames.reset(gen)
+        }
+        frames.push(methodSignature, ApmClock.monotonicTimeNanos())
     }
 
     /**
@@ -123,9 +138,21 @@ object ApmSlowMethodTracer {
     @JvmStatic
     fun methodExit(methodSignature: String) {
         if (!enabled) {
+            // 停用后清理本线程可能遗留的 EnterFrames，避免 ThreadLocal 持有过期栈直到线程退出。
+            if (enterTimes.get() != null) {
+                enterTimes.remove()
+            }
             return
         }
-        val frames = getOrCreateFrames()
+        val frames = enterTimes.get() ?: return
+        if (frames.reporting) {
+            return
+        }
+        val gen = sessionGeneration
+        if (frames.generation != gen) {
+            frames.reset(gen)
+            return
+        }
 
         // Unwind stale frames until the matching method is found.
         if (frames.size == 0) {
@@ -140,14 +167,11 @@ object ApmSlowMethodTracer {
             }
         }
         if (!matched) {
-            enterTimes.remove()
+            frames.reset(gen)
             return
         }
-        // 弹出后 size 已减一，该下标即刚弹出帧的进入时刻。
+        // 弹出后 size 已减一，该下标即刚弹出帧的进入时刻；启用态下保留复用帧栈避免深度归零重复分配。
         val enterNanos = frames.lastPoppedEnterNanos()
-        if (frames.size == 0) {
-            enterTimes.remove()
-        }
 
         // 计算方法耗时
         val durationNs = (ApmClock.monotonicTimeNanos() - enterNanos).coerceAtLeast(0L)
@@ -156,9 +180,14 @@ object ApmSlowMethodTracer {
         // 更新热点方法统计
         updateHotMethod(methodSignature, durationMs)
 
-        // 超阈值上报
+        // 超阈值上报（带每线程重入保护，防止宿主已插桩的 BizContextProvider 触发 StackOverflowError）
         if (durationMs >= thresholdMs) {
-            reportSlowMethod(methodSignature, durationMs)
+            frames.reporting = true
+            try {
+                reportSlowMethod(methodSignature, durationMs)
+            } finally {
+                frames.reporting = false
+            }
         }
     }
 
@@ -198,22 +227,25 @@ object ApmSlowMethodTracer {
 
     /** 更新热点方法统计。 */
     private fun updateHotMethod(methodSignature: String, durationMs: Long) {
-        // 防止热点方法表过大
-        if (hotMethods.size >= maxHotMethods && !hotMethods.containsKey(methodSignature)) {
-            return
-        }
-        val info = hotMethods.getOrPut(methodSignature) {
-            HotMethodInfo(methodSignature)
+        // 先走单次哈希命中快路径，仅在未命中时检查容量上限，避免每次退出执行 size 扫描 + 双重查表。
+        val existing = hotMethods[methodSignature]
+        val info = existing ?: run {
+            if (hotMethods.size >= maxHotMethods) {
+                return
+            }
+            hotMethods.getOrPut(methodSignature) {
+                HotMethodInfo(methodSignature)
+            }
         }
         info.hitCount.incrementAndGet()
         info.totalDurationMs.addAndGet(durationMs)
     }
 
     /** 获取或创建当前线程的进入帧栈。 */
-    private fun getOrCreateFrames(): EnterFrames {
+    private fun getOrCreateFrames(generation: Int): EnterFrames {
         var frames = enterTimes.get()
         if (frames == null) {
-            frames = EnterFrames()
+            frames = EnterFrames(generation)
             enterTimes.set(frames)
         }
         return frames
@@ -225,7 +257,12 @@ object ApmSlowMethodTracer {
      * 签名与进入时刻使用并行数组保存：每次方法入口不分配 Pair、不装箱 Long，
      * 且不使用带同步开销的 java.util.Stack，因为帧栈始终只被所属线程访问。
      */
-    private class EnterFrames {
+    private class EnterFrames(
+        /** 所属 Tracer 会话代数，用于失效跨 disable/init 的遗留帧。 */
+        var generation: Int
+    ) {
+        /** 是否正处于慢方法上报中（防止已插桩的宿主 BizContextProvider 递归重入）。 */
+        var reporting: Boolean = false
         /** 方法签名栈；已弹出的槽位置空以避免持有过期签名引用。 */
         private var signatures: Array<String?> = arrayOfNulls(INITIAL_FRAME_CAPACITY)
         /** 与 [signatures] 下标一一对应的单调进入时刻（纳秒）。 */
@@ -233,6 +270,15 @@ object ApmSlowMethodTracer {
         /** 当前帧数。 */
         var size: Int = 0
             private set
+
+        /** 清空所有已压入帧并更新代数。 */
+        fun reset(newGeneration: Int) {
+            for (i in 0 until size) {
+                signatures[i] = null
+            }
+            size = 0
+            generation = newGeneration
+        }
 
         /**
          * 压入一帧。

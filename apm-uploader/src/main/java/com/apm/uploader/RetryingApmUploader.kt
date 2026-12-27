@@ -201,6 +201,7 @@ class RetryingApmUploader(
             if (!executor.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 logger.w("Uploader did not drain within ${SHUTDOWN_TIMEOUT_MS}ms")
             }
+            retryScheduler.awaitTermination(SHUTDOWN_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -234,7 +235,11 @@ class RetryingApmUploader(
     override fun isUploadWorkerStopped(): Boolean? {
         val delegateComplete = delegate.isUploadWorkerStopped() ?: return null
         val localDrained = synchronized(acceptanceLock) { pendingUploads.isEmpty() }
-        return delegateComplete && localDrained
+        return !running &&
+            executor.isTerminated &&
+            retryScheduler.isTerminated &&
+            localDrained &&
+            delegateComplete
     }
 
     /**
@@ -289,8 +294,13 @@ class RetryingApmUploader(
         while (running || queue.isNotEmpty()) {
             try {
                 batch.clear()
-                // 阻塞等待第一条（超时后继续循环检查 running）
-                val first = queue.poll(flushIntervalMs, TimeUnit.MILLISECONDS)
+                // 阻塞等待第一条：flushIntervalMs==0 时改用 take() 避免空队列 100% CPU 忙等；
+                // 关闭后改用非阻塞 poll() 排空剩余条目。
+                val first = when {
+                    !running -> queue.poll()
+                    flushIntervalMs == 0L -> queue.take()
+                    else -> queue.poll(flushIntervalMs, TimeUnit.MILLISECONDS)
+                }
                 if (first != null) {
                     batch.add(first)
                     // 非阻塞取出更多事件凑够一批
@@ -331,29 +341,44 @@ class RetryingApmUploader(
      * @param pendingBatch accepted entries, each with its own retry count
      */
     private fun uploadBatchAttempt(pendingBatch: List<PendingUpload>) {
-        val events = pendingBatch.map(PendingUpload::event)
         // 关闭唤醒可能残留中断标记；drain 阶段的传输先清除它，避免把一次交付误判为失败。
         if (!running) {
             Thread.interrupted()
         }
-        val uploadSucceeded = try {
-            synchronized(transportGate) { transportInFlight = true }
-            try {
-                // 只有整批事件都被底层 uploader 成功接收时才算本轮成功。
-                if (delegate is BatchApmUploader) {
+        val itemOutcomes = BooleanArray(pendingBatch.size)
+        var anyFailed = false
+        synchronized(transportGate) { transportInFlight = true }
+        try {
+            if (delegate is BatchApmUploader) {
+                val events = pendingBatch.map(PendingUpload::event)
+                val batchSucceeded = try {
                     delegate.uploadBatch(events)
-                } else {
-                    events.all { delegate.upload(it) }
+                } catch (e: Exception) {
+                    logger.w("Upload attempt threw: ${e.message}")
+                    false
                 }
-            } finally {
-                synchronized(transportGate) { transportInFlight = false }
+                itemOutcomes.fill(batchSucceeded)
+                anyFailed = !batchSucceeded
+            } else {
+                // Single-event delegates evaluate each item independently so one failed item
+                // never retries already-succeeded peers or drops unattempted peers.
+                for (index in pendingBatch.indices) {
+                    val ok = try {
+                        delegate.upload(pendingBatch[index].event)
+                    } catch (e: Exception) {
+                        logger.w("Upload attempt threw: ${e.message}")
+                        false
+                    }
+                    itemOutcomes[index] = ok
+                    if (!ok) {
+                        anyFailed = true
+                    }
+                }
             }
-        } catch (e: Exception) {
-            // 传输异常按失败处理，走统一重投逻辑
-            logger.w("Upload attempt threw: ${e.message}")
-            false
+        } finally {
+            synchronized(transportGate) { transportInFlight = false }
         }
-        val retryHintMs = if (uploadSucceeded) 0L else try {
+        val retryHintMs = if (!anyFailed) 0L else try {
             // Host code executes outside the acceptance lock so producers remain responsive.
             delegate.retryAfterHintMs() ?: 0L
         } catch (error: Exception) {
@@ -363,12 +388,14 @@ class RetryingApmUploader(
         var exhaustedDrops = 0
         var shutdownAbandoned = 0
         synchronized(acceptanceLock) {
-            for (pending in pendingBatch) {
+            for (index in pendingBatch.indices) {
+                val pending = pendingBatch[index]
                 if (pending !in pendingUploads) continue
+                val succeeded = itemOutcomes[index]
                 val nextAttempt = pending.attempt + 1
-                if (uploadSucceeded || !running || nextAttempt > retryPolicy.maxRetries) {
+                if (succeeded || !running || nextAttempt > retryPolicy.maxRetries) {
                     // Capacity belongs to the event until success, exhaustion, eviction, or shutdown.
-                    if (!uploadSucceeded) {
+                    if (!succeeded) {
                         if (running) {
                             // 分支条件已蕴含 nextAttempt > maxRetries：重试耗尽是真实丢失，按批可见。
                             exhaustedDrops++

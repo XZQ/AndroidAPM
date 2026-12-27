@@ -160,6 +160,8 @@ class IoModule(private val config: IoConfig = IoConfig()) : ApmModule {
 
         val fields = mutableMapOf<String, Any?>(
             FIELD_PATH to path.take(MAX_PATH_LENGTH),
+            // 规范键与 NativeIoHook 的 io_issue 对齐；旧键 opType 按 append-only 规则保留至 0.3.0 移除。
+            FIELD_OPERATION to opType,
             FIELD_OP_TYPE to opType,
             FIELD_DURATION_MS to durationMs,
             FIELD_BYTES to bytes,
@@ -203,7 +205,10 @@ class IoModule(private val config: IoConfig = IoConfig()) : ApmModule {
         /** 字段：文件路径。 */
         private const val FIELD_PATH = "path"
 
-        /** 字段：操作类型。 */
+        /** 字段：操作类型（与 NativeIoHook 对齐的规范键）。 */
+        private const val FIELD_OPERATION = "operation"
+
+        /** 字段：操作类型（弃用兼容别名，计划于 0.3.0 移除）。 */
         private const val FIELD_OP_TYPE = "opType"
 
         /** 字段：耗时。 */

@@ -35,35 +35,38 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
     /** 是否正在监控。 */
     @Volatile
     private var monitoring = false
-    /** 上一次 GC 统计快照。 */
+    /** 会话代数：每次 onStart/onStop 递增，防止在途采样任务向已停止或重启后的新会话写入陈旧基线或发射事件。 */
+    @Volatile
+    private var sessionToken = 0
+    /** 上一次 GC 统计快照（仅由当前活跃会话的串行采样线程更新，volatile 保障重启可见性）。 */
+    @Volatile
     private var lastStats: GcStats? = null
-
-    /** 定时检测任务。 */
-    private val checkTask = Runnable {
-        if (!monitoring) {
-            return@Runnable
-        }
-        try {
-            checkGc()
-        } catch (error: RuntimeException) {
-            // Scheduled executors suppress future runs after an uncaught exception.
-            Apm.recordInternalError(ERROR_TAG_SAMPLE_LOOP, error)
-        }
-    }
 
     override fun onInitialize(context: ApmContext) {
         apmContext = context
     }
 
+    @Synchronized
     override fun onStart() {
         if (!config.enableGcMonitor || monitoring) {
             return
         }
         monitoring = true
+        val token = ++sessionToken
         lastStats = null
         sampler = ApmExecutors.newSingleThreadScheduledExecutor(THREAD_NAME_SAMPLER).also { executor ->
             executor.scheduleWithFixedDelay(
-                checkTask,
+                {
+                    if (!monitoring || sessionToken != token) {
+                        return@scheduleWithFixedDelay
+                    }
+                    try {
+                        checkGc(token)
+                    } catch (error: Exception) {
+                        // Scheduled executors suppress future runs after an uncaught exception.
+                        Apm.recordInternalError(ERROR_TAG_SAMPLE_LOOP, error)
+                    }
+                },
                 INITIAL_DELAY_MS,
                 config.checkIntervalMs.coerceAtLeast(MIN_CHECK_INTERVAL_MS),
                 TimeUnit.MILLISECONDS
@@ -72,8 +75,10 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
         apmContext?.logger?.d("GC monitor started")
     }
 
+    @Synchronized
     override fun onStop() {
         monitoring = false
+        sessionToken++
         sampler?.shutdownNow()
         sampler = null
         lastStats = null
@@ -83,10 +88,15 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
      * 执行 GC 检测。
      * 采集当前 GC 统计，与上次快照对比。
      */
-    private fun checkGc() {
+    private fun checkGc(token: Int) {
         val current = collectGcStats() ?: return
+        if (!monitoring || sessionToken != token) {
+            return
+        }
         val prev = lastStats ?: run {
-            lastStats = current
+            if (monitoring && sessionToken == token) {
+                lastStats = current
+            }
             return
         }
 
@@ -154,6 +164,9 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
             reason += "Low GC reclaim rate: ${String.format(Locale.ROOT, "%.1f%%", windowMetrics.gcReclaimRate * 100)}"
         }
 
+        if (!monitoring || sessionToken != token) {
+            return
+        }
         if (needReport) {
             Apm.emit(
                 module = MODULE_NAME,
@@ -180,11 +193,13 @@ class GcMonitorModule(private val config: GcMonitorConfig = GcMonitorConfig()) :
 
         // Retain the derived values with the raw cumulative counters so a
         // debugger inspecting the latest snapshot sees the same reported window.
-        lastStats = current.copy(
-            allocationRateKbPerSec = windowMetrics.allocationRateKbPerSec,
-            gcReclaimBytes = windowMetrics.gcReclaimBytes,
-            gcReclaimRate = windowMetrics.gcReclaimRate
-        )
+        if (monitoring && sessionToken == token) {
+            lastStats = current.copy(
+                allocationRateKbPerSec = windowMetrics.allocationRateKbPerSec,
+                gcReclaimBytes = windowMetrics.gcReclaimBytes,
+                gcReclaimRate = windowMetrics.gcReclaimRate
+            )
+        }
     }
 
     /**

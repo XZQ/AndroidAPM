@@ -299,12 +299,24 @@ class DeviceSoakVerifierTest(unittest.TestCase):
 
 
     def _add_consistent_raw_evidence(self) -> None:
-        """Attach raw startup/probe inputs that reproduce the fixture summary."""
+        """Attach raw startup/probe/resource inputs that reproduce the fixture summary."""
         self.result["control"]["startupMs"] = 100
         for segment in self.result["segments"]:
             segment["startupMs"] = 110
             segment["probe"]["initDurationNs"] = 50_000_000
             segment["probe"]["operationP95Ns"] = 500_000
+        self.result["segments"][0]["samples"][0].update(
+            {"pss_kb": 10000, "disk_bytes": 1000, "thermal_status": 0}
+        )
+        self.result["segments"][0]["samples"][1].update(
+            {"pss_kb": 10500, "disk_bytes": 3000, "thermal_status": 1}
+        )
+        self.result["segments"][1]["samples"][0].update(
+            {"pss_kb": 10800, "disk_bytes": 4000, "thermal_status": 1}
+        )
+        self.result["segments"][1]["samples"][1].update(
+            {"pss_kb": 11024, "disk_bytes": 5096, "thermal_status": 1}
+        )
 
     def test_summary_startup_init_p95_must_match_raw_evidence(self) -> None:
         """Startup/init/P95 summaries reconcile against retained raw evidence."""
@@ -388,6 +400,61 @@ class DeviceSoakVerifierTest(unittest.TestCase):
             VERIFIER.DeviceSoakVerificationError,
             "powerSource must be",
         ):
+            self._verify_smoke()
+
+    def test_pss_disk_thermal_summaries_must_match_raw_samples(self) -> None:
+        """PSS growth, disk growth, and thermal max reconcile against raw enabled samples."""
+        self.result["segments"][0]["samples"][0].update(
+            {"pss_kb": 10000, "disk_bytes": 1000, "thermal_status": 0}
+        )
+        self.result["segments"][0]["samples"][1].update(
+            {"pss_kb": 10500, "disk_bytes": 3000, "thermal_status": 1}
+        )
+        self.result["segments"][1]["samples"][0].update(
+            {"pss_kb": 10800, "disk_bytes": 4000, "thermal_status": 1}
+        )
+        self.result["segments"][1]["samples"][1].update(
+            {"pss_kb": 11024, "disk_bytes": 5096, "thermal_status": 1}
+        )
+        self._write_result()
+        self.assertGreater(len(self._verify_smoke()), 1)
+
+        self.result["summary"]["pssGrowthKb"] = 500
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "pss_kb"):
+            self._verify_smoke()
+
+        self.result["summary"]["pssGrowthKb"] = 1024
+        self.result["summary"]["diskGrowthBytes"] = 2000
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "disk_bytes"):
+            self._verify_smoke()
+
+        self.result["summary"]["diskGrowthBytes"] = 4096
+        self.result["summary"]["thermalMaxStatus"] = 0
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "thermal_status"):
+            self._verify_smoke()
+
+    def test_schema_three_requires_raw_pss_disk_thermal_samples(self) -> None:
+        """Schema 3 artifacts fail closed when raw pss_kb, disk_bytes, or thermal_status are omitted."""
+        self._promote_to_schema_three()
+        self._add_consistent_raw_evidence()
+        del self.result["segments"][0]["samples"][0]["pss_kb"]
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "pss_kb.*schema 3"):
+            self._verify_smoke()
+
+        self._add_consistent_raw_evidence()
+        del self.result["segments"][0]["samples"][0]["disk_bytes"]
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "disk_bytes.*schema 3"):
+            self._verify_smoke()
+
+        self._add_consistent_raw_evidence()
+        del self.result["segments"][0]["samples"][0]["thermal_status"]
+        self._write_result()
+        with self.assertRaisesRegex(VERIFIER.DeviceSoakVerificationError, "thermal_status.*schema 3"):
             self._verify_smoke()
 
 

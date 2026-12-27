@@ -5,6 +5,8 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -43,8 +45,9 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     private lateinit var sampler: MemorySampler
     /** 事件上报器。 */
     private lateinit var reporter: MemoryReporter
-    /** 定时采样调度器。 */
-    private lateinit var scheduler: MemorySampleScheduler
+    /** 定时采样调度器；按会话在 onStart 创建并在 onStop 释放，支持直接 onStop/onStart 重启。 */
+    @Volatile
+    private var scheduler: MemorySampleScheduler? = null
 
     // --- 状态 ---
     /** 当前场景标签（如 Activity 类名）；主线程写入、采样线程读取，volatile 保证可见性。 */
@@ -65,18 +68,21 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     /** Activity 泄漏检测器。 */
     private var activityLeakDetector: ActivityLeakDetector? = null
     /** ViewModel 泄漏检测器。 */
+    @Volatile
     private var viewModelLeakDetector: ViewModelLeakDetector? = null
     /** 每个 Activity 对应的 Fragment 泄漏检测器。线程安全 Map。 */
     private val fragmentLeakDetectors = ConcurrentHashMap<Activity, FragmentLeakDetector>()
 
     // --- OOM ---
     /** OOM 预警监控器。 */
+    @Volatile
     private var oomMonitor: OomMonitor? = null
     /** Hprof 文件 dump 器。 */
     private var hprofDumper: HprofDumper? = null
 
     // --- Native ---
     /** Native Heap 监控器。 */
+    @Volatile
     private var nativeHeapMonitor: NativeHeapMonitor? = null
 
     /** 系统内存回调：onTrimMemory / onLowMemory。回调来自主线程，采样一律转交采样线程。 */
@@ -109,8 +115,22 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
      * PSS/proc 采集耗时 5~20ms，在低内存时的主线程同步执行会直接加重卡顿。
      */
     private fun captureInBackground(reason: String) {
-        if (::scheduler.isInitialized) {
-            scheduler.captureNow { captureOnce(reason) }
+        scheduler?.captureNow { captureOnce(reason) }
+    }
+
+    /** Dispatches ProcessLifecycleOwner mutations to the main thread to avoid LifecycleRegistry ISE. */
+    private fun runOnMainThread(errorTag: String, action: () -> Unit) {
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper == null || Looper.myLooper() === mainLooper) {
+            action()
+        } else {
+            Handler(mainLooper).post {
+                try {
+                    action()
+                } catch (error: Exception) {
+                    Apm.recordInternalError(errorTag, error)
+                }
+            }
         }
     }
 
@@ -121,11 +141,8 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
         apmContext = context
         sampler = MemorySampler(context.application)
         reporter = MemoryReporter(config)
-        scheduler = MemorySampleScheduler {
-            captureOnce(REASON_PERIODIC)
-        }
-        // 根据采样率决定当前设备是否启用
-        samplingEnabled = Random.nextFloat() <= config.sampleRate
+        // Random.nextFloat() 落在 [0.0f, 1.0f)，必须严格小于 sampleRate，避免 sampleRate=0f 时意外命中。
+        samplingEnabled = config.sampleRate > 0f && Random.nextFloat() < config.sampleRate
     }
 
     /**
@@ -138,13 +155,23 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
         }
         started = true
 
-        // 注册生命周期回调
+        // 注册生命周期回调；ProcessLifecycleOwner 强制主线程调用，后台触发（AutoThrottle/远控）时切回主线程。
         apmContext.application.registerActivityLifecycleCallbacks(this)
         apmContext.application.registerComponentCallbacks(trimCallbacks)
-        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        runOnMainThread(ERROR_UNREGISTER_PROCESS_LIFECYCLE) {
+            synchronized(this@MemoryModule) {
+                if (started) {
+                    ProcessLifecycleOwner.get().lifecycle.addObserver(this@MemoryModule)
+                }
+            }
+        }
 
-        // 启动定时采样
-        scheduler.start(config.foregroundIntervalMs)
+        // 启动定时采样（按会话新建调度器，确保 onStop 后直接 onStart 可恢复）
+        val activeScheduler = MemorySampleScheduler {
+            captureOnce(REASON_PERIODIC)
+        }
+        scheduler = activeScheduler
+        activeScheduler.start(config.foregroundIntervalMs)
 
         // Activity/Fragment lifecycle bursts share one delayed GC request and one watch budget.
         if (config.enableActivityLeak || config.enableFragmentLeak) {
@@ -217,12 +244,15 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
             apmContext.application.unregisterComponentCallbacks(trimCallbacks)
         }
         unregisterSafely(ERROR_UNREGISTER_PROCESS_LIFECYCLE) {
-            ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
+            runOnMainThread(ERROR_UNREGISTER_PROCESS_LIFECYCLE) {
+                ProcessLifecycleOwner.get().lifecycle.removeObserver(this@MemoryModule)
+            }
         }
 
         // 释放泄漏检测器
         activityLeakDetector?.shutdown()
         activityLeakDetector = null
+        viewModelLeakDetector = null
 
         // 注销 Fragment 泄漏检测器
         fragmentLeakDetectors.forEach { (activity, detector) ->
@@ -243,7 +273,8 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
         nativeHeapMonitor?.disable()
         nativeHeapMonitor = null
 
-        scheduler.stop()
+        scheduler?.stop()
+        scheduler = null
     }
 
     // --- ProcessLifecycleObserver: 前后台切换 ---
@@ -254,7 +285,7 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
         // stop() 可能在其他线程先行关闭调度器；已停止的会话不再重调度。
         if (!started) return
         foreground = true
-        scheduler.reschedule(config.foregroundIntervalMs)
+        scheduler?.reschedule(config.foregroundIntervalMs)
     }
 
     /** 进入后台：切换到后台采样间隔（降低频率）。 */
@@ -262,7 +293,7 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
     override fun onStop(owner: LifecycleOwner) {
         if (!started) return
         foreground = false
-        scheduler.reschedule(config.backgroundIntervalMs)
+        scheduler?.reschedule(config.backgroundIntervalMs)
     }
 
     /** 隔离单项注销失败，保证其余清理继续执行。 */
@@ -281,12 +312,12 @@ class MemoryModule(private val config: MemoryConfig = MemoryConfig()) : ApmModul
      * @param reason 采样原因标识
      */
     fun captureOnce(reason: String = REASON_MANUAL) {
-        if (!samplingEnabled || !Apm.isInitialized()) {
+        if (!started || !samplingEnabled || !Apm.isInitialized()) {
             return
         }
         val snapshot = sampler.buildSnapshot(currentScene, foreground)
         reporter.onSnapshot(snapshot, reason)
-        // OOM 检查独立于上报逻辑，始终执行
+        // OOM 检查独立于上报逻辑，始终执行；使用局部变量快照防止并发 onStop 置空竞态。
         oomMonitor?.check(snapshot)
         nativeHeapMonitor?.reportStats(currentScene)
     }

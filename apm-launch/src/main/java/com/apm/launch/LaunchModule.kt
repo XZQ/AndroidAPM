@@ -14,6 +14,11 @@ import com.apm.model.ApmEventKind
 import com.apm.model.ApmEvent
 import com.apm.model.ApmSeverity
 import com.apm.model.ApmPriority
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 启动监控模块。
@@ -77,8 +82,9 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
     private var firstFrameRendered: Boolean = false
 
     // --- 热启动状态 ---
-    /** 当前正在运行的 Activity 计数。 */
-    private var startedActivityCount: Int = 0
+    /** 当前处于 started 状态的 Activity 弱引用身份集合，避免配置变更或晚初始化导致假热启动。 */
+    private val startedActivities: MutableSet<Activity> =
+        Collections.newSetFromMap(WeakHashMap())
 
     /** 热启动/温启动恢复过程跟踪器。 */
     private val relaunchTracker = RelaunchTracker(
@@ -87,10 +93,12 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
     )
 
     // --- ContentProvider 追踪 ---
-    /** ContentProvider.onCreate 累计耗时。 */
-    private var contentProviderTotalMs: Long = 0L
-    /** ContentProvider 数量。 */
-    private var contentProviderCount: Int = 0
+    /** 实例级 ContentProvider 开始时间记录（ConcurrentHashMap 保证跨线程安全，不跨实例互相清空）。 */
+    private val providerStartTimes = ConcurrentHashMap<String, Long>()
+    /** ContentProvider.onCreate 累计耗时（原子更新，支持跨线程 ContentProvider 回调）。 */
+    private val contentProviderTotalMs = AtomicLong(0L)
+    /** ContentProvider 数量（原子更新）。 */
+    private val contentProviderCount = AtomicInteger(0)
 
     /**
      * 记录冷启动基准时间。
@@ -114,14 +122,17 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
      */
     override fun onStart() {
         synchronized(sessionLock) {
+            // 幂等保护：重复 onStart 不得重复注册 ActivityLifecycleCallbacks 或泄漏旧 Choreographer 回调。
+            if (currentSession?.active == true) {
+                return
+            }
             // A fresh token cannot reactivate first-frame work captured by an earlier run.
             currentSession?.active = false
             currentSession = LaunchSession(apmContext)
             // 热/温启动状态属于会话：旧会话停止后不再观察 Activity stop 事件，
-            // 若计数不清零，re-init 后计数永远无法归零，热/温启动检测将永久失效。
+            // 重启时清空 startedActivities 与 relaunchTracker 以建立干净会话基线。
             // 冷启动状态（firstActivityCreated 等）是进程级语义，刻意不重置。
-            // 热/温启动判定全部由 relaunchTracker 持有，这里只需重置其会话状态。
-            startedActivityCount = 0
+            startedActivities.clear()
             relaunchTracker.reset()
             apmContext?.application?.registerActivityLifecycleCallbacks(this)
         }
@@ -136,6 +147,7 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             val session = currentSession
             session?.active = false
             currentSession = null
+            startedActivities.clear()
             session
         }
         val callback = stoppedSession?.frameCallback
@@ -146,7 +158,7 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         }
         stoppedSession?.context?.application?.unregisterActivityLifecycleCallbacks(this)
         mainHandler.removeCallbacksAndMessages(null)
-        // 静态表跨会话存活；停止时清理未配对的 provider 开始时间，避免带入下一会话。
+        // 停止时清理未配对的 provider 开始时间，避免带入下一会话。
         providerStartTimes.clear()
     }
 
@@ -162,9 +174,9 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         if (!config.enablePhaseTracking || !config.enableContentProviderTracking) {
             return
         }
-        // 记录开始时间到并发映射表；宿主可能只调 start 而从不配对 end，静态表必须有界。
-        if (providerStartTimes.size >= MAX_PENDING_PROVIDER_STARTS) {
-            providerStartTimes.clear()
+        // 宿主可能只调 start 而从不配对 end，表有界：达到上限时直接丢弃未入表的新标记，保留已有进行中记录。
+        if (providerStartTimes.size >= MAX_PENDING_PROVIDER_STARTS && !providerStartTimes.containsKey(providerName)) {
+            return
         }
         providerStartTimes[providerName] = SystemClock.elapsedRealtime()
     }
@@ -180,8 +192,8 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         }
         val startTime = providerStartTimes.remove(providerName) ?: return
         val duration = (SystemClock.elapsedRealtime() - startTime).coerceAtLeast(0L)
-        contentProviderTotalMs += duration
-        contentProviderCount++
+        contentProviderTotalMs.addAndGet(duration)
+        contentProviderCount.incrementAndGet()
     }
 
     /**
@@ -251,17 +263,16 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
                 FIELD_PROCESS_NAME to (apmContext?.processName.orEmpty())
             )
 
-            // 分阶段耗时（如果有追踪数据）
+            // 分阶段耗时：与 reportFirstFrame 保持一致，仅在记录到真实边界时输出拆分阶段，
+            // 避免未调用 onAppOnCreateEnd 时把同一段总冷启耗时重复记入 appCreate 与 activityCreate。
             if (config.enablePhaseTracking) {
-                fields[FIELD_PHASE_APP_CREATE_MS] = if (appOnCreateEndMs > 0L) {
-                    appOnCreateEndMs - processStartMs
-                } else {
-                    now - processStartMs
+                if (appOnCreateEndMs > 0L) {
+                    fields[FIELD_PHASE_APP_CREATE_MS] = (appOnCreateEndMs - processStartMs).coerceAtLeast(0L)
+                    fields[FIELD_PHASE_ACTIVITY_CREATE_MS] = (now - appOnCreateEndMs).coerceAtLeast(0L)
                 }
                 putAppOnCreatePhase(fields)
-                fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs
-                fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount
-                fields[FIELD_PHASE_ACTIVITY_CREATE_MS] = now - (if (appOnCreateEndMs > 0L) appOnCreateEndMs else processStartMs)
+                fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs.get()
+                fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount.get()
             }
 
             emitForSession(
@@ -313,22 +324,25 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         if (activeSession() == null) {
             return
         }
-        startedActivityCount++
+        synchronized(sessionLock) {
+            startedActivities.add(activity)
+        }
         // 热启动/温启动的判定与计时由 tracker 在恢复路径的第一个 start 启动。
         relaunchTracker.onActivityStarted(SystemClock.elapsedRealtime())
     }
 
     /**
      * Activity 停止时更新计数。
-     * 所有 Activity 都 stop 后记录时间点，为热启动计算做准备。
+     * 所有 Activity 都 stop 后记录时间点，为热启动计算做准备；忽略配置变更重建避免误报热启动。
      */
     override fun onActivityStopped(activity: Activity) {
-        if (activeSession() == null) {
+        if (activeSession() == null || activity.isChangingConfigurations) {
             return
         }
-        startedActivityCount--
-        if (startedActivityCount <= 0) {
-            startedActivityCount = 0
+        val allStopped = synchronized(sessionLock) {
+            startedActivities.remove(activity) && startedActivities.isEmpty()
+        }
+        if (allStopped) {
             relaunchTracker.onAllActivitiesStopped(SystemClock.elapsedRealtime())
         }
     }
@@ -446,17 +460,20 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
             // Application.onCreate 自身耗时（宿主同时上报 start/end 时才有）
             putAppOnCreatePhase(fields)
             // Phase 2: ContentProvider 耗时
-            if (contentProviderTotalMs > 0L) {
-                fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = contentProviderTotalMs
-                fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount
+            val cpTotalMs = contentProviderTotalMs.get()
+            if (cpTotalMs > 0L) {
+                fields[FIELD_PHASE_CONTENT_PROVIDER_MS] = cpTotalMs
+                fields[FIELD_PHASE_CONTENT_PROVIDER_COUNT] = contentProviderCount.get()
             }
             // Phase 4: appOnCreateEnd → firstActivity.onCreate
             if (appOnCreateEndMs > 0L && firstActivityOnCreateMs > 0L) {
-                fields[FIELD_PHASE_BEFORE_ACTIVITY_MS] = firstActivityOnCreateMs - appOnCreateEndMs
+                fields[FIELD_PHASE_BEFORE_ACTIVITY_MS] =
+                    (firstActivityOnCreateMs - appOnCreateEndMs).coerceAtLeast(0L)
             }
             // Phase 5: firstActivity.onCreate → onResume
             if (firstActivityOnCreateMs > 0L && firstActivityOnResumeMs > 0L) {
-                fields[FIELD_PHASE_ACTIVITY_LIFECYCLE_MS] = firstActivityOnResumeMs - firstActivityOnCreateMs
+                fields[FIELD_PHASE_ACTIVITY_LIFECYCLE_MS] =
+                    (firstActivityOnResumeMs - firstActivityOnCreateMs).coerceAtLeast(0L)
             }
             // Phase 6: onResume → firstFrameRendered
             // 首帧回调可能在 onCreate 阶段投递并早于 onResume 执行，阶段耗时不得为负
@@ -492,13 +509,16 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
      * 找出耗时最长的阶段并上报。
      */
     private fun reportLaunchBottleneck(fields: Map<String, Any>, session: LaunchSession) {
-        // 收集各阶段耗时
+        // 收集各非重叠阶段耗时：phaseAppCreateMs 覆盖 processStart → appOnCreateEnd（包含 ContentProvider），
+        // 计算瓶颈占比时先扣除已单独计量的 ContentProvider 时长，避免 content_provider 永远无法胜出。
         val phases = mutableMapOf<String, Long>()
-        (fields[FIELD_PHASE_APP_CREATE_MS] as? Number)?.toLong()?.let {
-            phases[PHASE_APP_INIT] = it
+        val contentProviderMs = (fields[FIELD_PHASE_CONTENT_PROVIDER_MS] as? Number)?.toLong()?.coerceAtLeast(0L)
+        if (contentProviderMs != null && contentProviderMs > 0L) {
+            phases[PHASE_CONTENT_PROVIDER] = contentProviderMs
         }
-        (fields[FIELD_PHASE_CONTENT_PROVIDER_MS] as? Number)?.toLong()?.let {
-            phases[PHASE_CONTENT_PROVIDER] = it
+        (fields[FIELD_PHASE_APP_CREATE_MS] as? Number)?.toLong()?.let { appCreateMs ->
+            val exclusiveAppInitMs = (appCreateMs - (contentProviderMs ?: 0L)).coerceAtLeast(0L)
+            phases[PHASE_APP_INIT] = exclusiveAppInitMs
         }
         (fields[FIELD_PHASE_BEFORE_ACTIVITY_MS] as? Number)?.toLong()?.let {
             phases[PHASE_BEFORE_ACTIVITY] = it
@@ -671,10 +691,7 @@ class LaunchModule(private val config: LaunchConfig = LaunchConfig()) : ApmModul
         /** 百分比转换因子。 */
         private const val PERCENT_FACTOR = 100.0
 
-        /** ContentProvider 开始时间记录（ConcurrentHashMap 保证跨线程访问安全）。 */
-        private val providerStartTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
-
-        /** 未配对 end 的 provider 开始时间上限，超出即丢弃整表而不是无界增长。 */
+        /** 未配对 end 的 provider 开始时间上限，超出即丢弃新标记而不是无界增长。 */
         private const val MAX_PENDING_PROVIDER_STARTS = 256
     }
 }

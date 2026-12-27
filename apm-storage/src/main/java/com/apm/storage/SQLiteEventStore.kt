@@ -747,7 +747,11 @@ class SQLiteEventStore(
         }
         return CapacityTrimResult(
             evictedEventCount = deleted,
-            priorityCounts = if (deleted == idsToDelete.size) selectedPriorityCounts else emptyMap()
+            priorityCounts = if (deleted == idsToDelete.size && selectedPriorityCounts.values.sum() == deleted) {
+                selectedPriorityCounts
+            } else {
+                emptyMap()
+            }
         )
     }
 

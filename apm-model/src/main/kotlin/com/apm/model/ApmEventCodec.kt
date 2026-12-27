@@ -257,7 +257,7 @@ object ApmEventCodec {
      * @return optional decoded value
      */
     private fun DataInputStream.readNullableString(): String? {
-        return if (readBoolean()) readString() else null
+        return if (readStrictBoolean()) readString() else null
     }
 
     /**
@@ -320,7 +320,7 @@ object ApmEventCodec {
 
     /** Reads the optional occurrence snapshot without accepting unbounded frame allocation. */
     private fun DataInputStream.readOccurrence(): ApmOccurrenceContext? {
-        if (!readBoolean()) {
+        if (!readStrictBoolean()) {
             return null
         }
         val serviceVersion = readString()
@@ -342,7 +342,7 @@ object ApmEventCodec {
                 val moduleName = readString()
                 val moduleRelativePc = readLong()
                 require(moduleRelativePc >= 0L) { "Native moduleRelativePc must be non-negative" }
-                val hasLoadBias = readBoolean()
+                val hasLoadBias = readStrictBoolean()
                 val loadBias = if (hasLoadBias) readLong() else null
                 require(loadBias == null || loadBias >= 0L) { "Native loadBias must be non-negative" }
                 add(

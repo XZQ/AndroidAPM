@@ -175,8 +175,20 @@ class DeviceMatrixVerifierTest(unittest.TestCase):
                         "operationP95Ns": 500_000,
                     },
                     "samples": [
-                        {"elapsed_seconds": 0, "cpu_jiffies": 100},
-                        {"elapsed_seconds": 10, "cpu_jiffies": 150},
+                        {
+                            "elapsed_seconds": 0,
+                            "cpu_jiffies": 100,
+                            "pss_kb": 10000,
+                            "disk_bytes": 1000,
+                            "thermal_status": 0,
+                        },
+                        {
+                            "elapsed_seconds": 10,
+                            "cpu_jiffies": 150,
+                            "pss_kb": 11024,
+                            "disk_bytes": 5096,
+                            "thermal_status": 1,
+                        },
                     ],
                 }
             ],

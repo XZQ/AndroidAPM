@@ -6,6 +6,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStreamWriter
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.json.JSONArray
@@ -38,11 +39,16 @@ internal object DiagnosticArchiveExporter {
             }
             ZipOutputStream(BufferedOutputStream(FileOutputStream(temporary))).use { zip ->
                 writeZipEntry(zip, ZIP_MANIFEST_NAME, manifest(status, read).toString())
-                val jsonl = read.entries.joinToString(
-                    separator = NEWLINE,
-                    postfix = if (read.entries.isEmpty()) "" else NEWLINE
-                ) { entry -> DiagnosticJsonCodec.encode(entry) }
-                writeZipEntry(zip, ZIP_JOURNAL_NAME, jsonl)
+                // Stream JSONL lines directly into the ZIP stream to avoid materializing up to
+                // 16 MiB as a String + ByteArray (~48 MiB transient heap) on low-RAM devices.
+                zip.putNextEntry(ZipEntry(ZIP_JOURNAL_NAME))
+                val writer = OutputStreamWriter(zip, Charsets.UTF_8)
+                for (entry in read.entries) {
+                    writer.write(DiagnosticJsonCodec.encode(entry))
+                    writer.write(NEWLINE)
+                }
+                writer.flush()
+                zip.closeEntry()
             }
             replaceTarget(temporary, target)
             DiagnosticExportResult(true, target, read.entries.size, null)

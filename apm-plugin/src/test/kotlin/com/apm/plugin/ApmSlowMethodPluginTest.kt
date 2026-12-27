@@ -17,6 +17,7 @@ import java.util.jar.JarOutputStream
  * ApmSlowMethodExtension 和 ApmClassTransformer 核心逻辑测试。
  * 验证插件配置默认值、排除规则判断、以及字节码转换逻辑。
  */
+@Suppress("DEPRECATION")
 class ApmSlowMethodPluginTest {
 
     // --- ApmSlowMethodExtension 配置测试 ---
@@ -163,6 +164,9 @@ class ApmSlowMethodPluginTest {
         assertFalse(ApmClassTransformer.isInstrumentable("com/example/Foo.class", listOf("com.example")))
         assertFalse(ApmClassTransformer.isInstrumentable("com/example/sub/Foo.class", listOf("com.example")))
         assertFalse(ApmClassTransformer.isInstrumentable("com/example/sub/Foo.class", listOf("com.example.")))
+        // 排除特定类时应同时排除其匿名/内部类（$ 分隔符边界），但不误伤共享前缀的无关类。
+        assertFalse(ApmClassTransformer.isInstrumentable("com/apm/sample/MainActivity\$1.class", listOf("com.apm.sample.MainActivity")))
+        assertTrue(ApmClassTransformer.isInstrumentable("com/apm/sample/MainActivityExtra.class", listOf("com.apm.sample.MainActivity")))
     }
 
     /** Windows directory paths use backslashes and must obey the same package exclusions. */
@@ -212,6 +216,79 @@ class ApmSlowMethodPluginTest {
         assertEquals(1, inspection.catchAllHandlers)
         assertTrue(inspection.constants.contains("com.example.ValidClass#work()V"))
         assertEquals(2, inspection.calls.count { it == "methodExit" })
+    }
+
+    /** Try-catch declarations must precede labels in ASM order and non-synthetic Kotlin internal methods must be instrumented. */
+    @Test
+    fun `try catch blocks precede labels and non-synthetic internal methods are instrumented`() {
+        val writer = ClassWriter(0)
+        writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "com/example/InternalHolder", null, "java/lang/Object", null)
+        // Non-synthetic Kotlin internal method uses a module-mangled '$' suffix and should be instrumented.
+        writer.visitMethod(Opcodes.ACC_PUBLIC, "work\$app_debug", "()V", null, null).apply {
+            visitCode()
+            visitInsn(Opcodes.RETURN)
+            visitMaxs(0, 1)
+            visitEnd()
+        }
+        // Compiler-generated synthetic accessor should still be skipped.
+        writer.visitMethod(
+            Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC or Opcodes.ACC_SYNTHETIC,
+            "access\$work",
+            "()V",
+            null,
+            null
+        ).apply {
+            visitCode()
+            visitInsn(Opcodes.RETURN)
+            visitMaxs(0, 0)
+            visitEnd()
+        }
+        writer.visitEnd()
+
+        val instrumentedMethods = mutableListOf<String>()
+        var tryCatchAfterLabel = false
+        val verifier = object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(
+                access: Int,
+                name: String,
+                descriptor: String,
+                signature: String?,
+                exceptions: Array<String>?
+            ): MethodVisitor {
+                val visitedLabels = mutableSetOf<Label>()
+                return object : MethodVisitor(Opcodes.ASM9) {
+                    override fun visitTryCatchBlock(start: Label, end: Label, handler: Label, type: String?) {
+                        // ASM requires visitTryCatchBlock before any referenced label is visited.
+                        if (start in visitedLabels || end in visitedLabels || handler in visitedLabels) {
+                            tryCatchAfterLabel = true
+                        }
+                    }
+
+                    override fun visitLabel(label: Label) {
+                        visitedLabels += label
+                    }
+
+                    override fun visitMethodInsn(
+                        opcode: Int,
+                        owner: String,
+                        methodName: String,
+                        methodDescriptor: String,
+                        isInterface: Boolean
+                    ) {
+                        if (owner == TRACER_CLASS && methodName == "methodEnter") {
+                            instrumentedMethods += name
+                        }
+                    }
+                }
+            }
+        }
+        ClassReader(writer.toByteArray()).accept(
+            ApmClassTransformer.createClassVisitor(Opcodes.ASM9, verifier),
+            0
+        )
+
+        assertFalse(tryCatchAfterLabel)
+        assertEquals(listOf("work\$app_debug"), instrumentedMethods)
     }
 
     /** 宿主父类不在插件 classpath 时，保留输入 frame 仍应完成插桩。 */

@@ -289,9 +289,32 @@ class NativeIoHookTest {
             repeat(SESSION_CAP + SESSION_OVERFLOW) {
                 held.add(hook.wrapInputStream(ByteArrayInputStream(byteArrayOf(1)), TEST_PATH))
             }
-            val field = NativeIoHook::class.java.getDeclaredField("activeSessions").apply { isAccessible = true }
-            val sessions = field.get(hook) as java.util.concurrent.ConcurrentHashMap<*, *>
+            val field = NativeIoHook::class.java.getDeclaredField("activeSessionIds").apply { isAccessible = true }
+            val sessions = field.get(hook) as Collection<*>
             assertTrue("sessions=${sessions.size}", sessions.size <= SESSION_CAP)
+        } finally {
+            hook.destroy()
+        }
+    }
+
+    /** Chunked reads on one wrapped InputStream count as a single file read for duplicate-read detection. */
+    @Test
+    fun `chunked wrapped input reads count stream opens not read calls`() {
+        val hook = NativeIoHook(quietConfig().copy(duplicateReadThreshold = 3))
+        hook.init()
+        try {
+            val payload = ByteArray(20) { 1 }
+            val wrapped = hook.wrapInputStream(ByteArrayInputStream(payload), TEST_PATH)
+            val buffer = ByteArray(4)
+            // Five 4-byte chunk reads on a single stream must still leave readFileCounts[TEST_PATH] == 1.
+            while (wrapped.read(buffer) != -1) {
+                // Consume entire stream in chunks.
+            }
+            wrapped.close()
+            val countsField = NativeIoHook::class.java.getDeclaredField("readFileCounts").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val counts = countsField.get(hook) as Map<String, Int>
+            assertEquals(1, counts[TEST_PATH])
         } finally {
             hook.destroy()
         }

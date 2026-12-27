@@ -138,6 +138,16 @@ class MainActivity : AppCompatActivity() {
         if (startSoakProbeIfRequested(intent)) {
             return
         }
+        if (!sampleApplication.soakSdkEnabled) {
+            // An interrupted control-phase soak leaves soak_sdk_enabled=false on disk; restore the
+            // interactive default for the next launch without touching uninitialized lateinit modules.
+            getSharedPreferences(SampleApplication.SOAK_PREFERENCES_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(SampleApplication.SOAK_SDK_ENABLED_KEY, true)
+                .apply()
+            eventsView.text = "SDK disabled by prior soak control state; restored for next launch."
+            return
+        }
 
         databaseHelper = DemoDatabaseHelper(this)
         monitoredDatabase = ApmSQLiteDatabase(
@@ -541,24 +551,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Runs an instrumented main-thread method above the 300ms slow-method threshold. */
     private fun runSlowMethodDemo() {
-        val elapsedMs = slowMethodWorkload(SAMPLE_SLOW_METHOD_MS)
+        val elapsedMs = SampleSlowMethodWorkload.run(SAMPLE_SLOW_METHOD_MS)
         showToast("Slow method completed: ${elapsedMs}ms")
-    }
-
-    /**
-     * Deliberately slow method detected by the ASM instrumentation. The loop body is kept
-     * observable so the JIT cannot constant-fold the delay away.
-     */
-    private fun slowMethodWorkload(durationMs: Long): Long {
-        val startedNs = SystemClock.elapsedRealtimeNanos()
-        var blackhole = 0
-        while (SystemClock.elapsedRealtimeNanos() - startedNs < durationMs * NANOS_PER_MILLISECOND) {
-            blackhole = blackhole xor (blackhole + 1)
-        }
-        if (blackhole == Int.MIN_VALUE) {
-            Log.i(SOAK_LOG_TAG, "unreachable")
-        }
-        return (SystemClock.elapsedRealtimeNanos() - startedNs) / NANOS_PER_MILLISECOND
     }
 
     /** Runs one parent span with two nested child spans through the manual Trace API. */

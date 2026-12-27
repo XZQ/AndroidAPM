@@ -39,8 +39,9 @@ internal class HttpRemoteConfigTransport(
                 setRequestProperty(HEADER_APP_ID, config.appId)
                 setRequestProperty(HEADER_ENVIRONMENT, config.environment)
                 setRequestProperty(HEADER_INSTALLATION_ID, config.installationId)
-                if (etag != null) {
-                    setRequestProperty(HEADER_IF_NONE_MATCH, etag)
+                val safeEtag = sanitizeEtag(etag)
+                if (safeEtag != null) {
+                    setRequestProperty(HEADER_IF_NONE_MATCH, safeEtag)
                 }
                 for ((name, value) in dynamicHeaders) {
                     setRequestProperty(name, value)
@@ -57,7 +58,7 @@ internal class HttpRemoteConfigTransport(
             }
             return RemoteConfigHttpResponse(
                 statusCode = status,
-                etag = connection.getHeaderField(HEADER_ETAG),
+                etag = sanitizeEtag(connection.getHeaderField(HEADER_ETAG)),
                 body = body,
                 // 缺失 Date 头时返回 0（未锚定），由消费方按无服务端时间处理；
                 // 不能回退到设备墙钟，否则错误的本地时间会成为过期判定锚点。
@@ -109,6 +110,14 @@ internal class HttpRemoteConfigTransport(
         }
     }
 
+    /** Drops malformed or overlong ETags before storing or re-sending in `If-None-Match`. */
+    private fun sanitizeEtag(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw.length > MAX_ETAG_CHARS) {
+            return null
+        }
+        return if (raw.all { ch -> ch.code in HEADER_VALUE_MIN..VISIBLE_ASCII_MAX }) raw else null
+    }
+
     companion object {
         /** HTTP request and status constants. */
         private const val METHOD_GET = "GET"
@@ -134,6 +143,8 @@ internal class HttpRemoteConfigTransport(
         private const val VISIBLE_ASCII_MIN = 0x21
         private const val VISIBLE_ASCII_MAX = 0x7E
         private const val HEADER_VALUE_MIN = 0x20
+        /** Maximum safe ETag length persisted and sent in conditional requests. */
+        private const val MAX_ETAG_CHARS = 512
 
         /** RFC separators excluded from the conservative header-name token subset. */
         private const val HEADER_NAME_SEPARATORS = "()<>@,;:\\\"/[]?={} \t"
@@ -147,7 +158,8 @@ internal class HttpRemoteConfigTransport(
             HEADER_IF_NONE_MATCH.lowercase(Locale.US),
             "host",
             "connection",
-            "content-length"
+            "content-length",
+            "transfer-encoding"
         )
     }
 }

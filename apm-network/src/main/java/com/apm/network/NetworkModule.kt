@@ -60,6 +60,10 @@ class NetworkModule internal constructor(
     /** 是否已启动。 */
     @Volatile private var started = false
 
+    /** Module-internal started state for OkHttp listener/interceptor fast paths. */
+    internal val isStarted: Boolean
+        get() = started
+
     // --- 聚合统计计数器 ---
     /** 总请求数。 */
     private val totalRequests = AtomicLong(0)
@@ -203,7 +207,8 @@ class NetworkModule internal constructor(
         }
 
         // 构造事件字段
-        val truncatedUrl = url.take(config.maxPayloadSize)
+        val maxPayload = config.maxPayloadSize.coerceAtLeast(0)
+        val truncatedUrl = url.take(maxPayload)
         val eventName = if (isSuccess) EVENT_NETWORK_REQUEST else EVENT_NETWORK_ERROR
         val severity = if (isSuccess) ApmSeverity.INFO else ApmSeverity.WARN
 
@@ -217,7 +222,7 @@ class NetworkModule internal constructor(
         )
         // 附加错误信息
         if (error != null) {
-            fields[FIELD_ERROR] = error.take(config.maxPayloadSize)
+            fields[FIELD_ERROR] = error.take(maxPayload)
         }
         // 标记慢请求
         if (effectiveDurationMs >= config.slowThresholdMs) {
@@ -265,13 +270,36 @@ class NetworkModule internal constructor(
             return
         }
         recordIntegrationObservation()
-        // 只上报慢请求的分阶段数据，避免数据量过大
+        // 公开直接调用路径继续按模块 slowThresholdMs 过滤，避免非慢请求刷屏
         if (stats.totalMs < config.slowThresholdMs && stats.error == null) {
             return
         }
+        emitNetworkPhaseStats(stats)
+    }
 
+    /** 模块配置的慢请求阈值，供 [ApmEventListener.factory] 作为默认阈值保持单一事实源。 */
+    internal val slowThresholdMs: Long
+        get() = config.slowThresholdMs
+
+    /**
+     * 供已按自身阈值门控的 [ApmEventListener] 上报分阶段耗时，
+     * 避免 listener 显式传入的阈值被模块阈值二次否决。
+     *
+     * @param stats 已通过 listener 阈值检查的分阶段统计
+     */
+    internal fun reportPhaseStatsFromListener(stats: NetworkRequestStats) {
+        if (!started) {
+            return
+        }
+        recordIntegrationObservation()
+        emitNetworkPhaseStats(stats)
+    }
+
+    /** 组装并发送分阶段网络统计事件。 */
+    private fun emitNetworkPhaseStats(stats: NetworkRequestStats) {
+        val maxPayload = config.maxPayloadSize.coerceAtLeast(0)
         val fields = mutableMapOf<String, Any?>(
-            FIELD_URL to stats.url.take(config.maxPayloadSize),
+            FIELD_URL to stats.url.take(maxPayload),
             FIELD_METHOD to stats.method,
             FIELD_STATUS_CODE to stats.statusCode,
             FIELD_DURATION_MS to stats.totalMs,
@@ -283,7 +311,7 @@ class NetworkModule internal constructor(
             FIELD_RESPONSE_BODY_MS to stats.responseBodyMs
         )
         if (stats.error != null) {
-            fields[FIELD_ERROR] = stats.error.take(config.maxPayloadSize)
+            fields[FIELD_ERROR] = stats.error.take(maxPayload)
         }
         reportSink.emit(NetworkReport(
             name = EVENT_NETWORK_PHASE,

@@ -321,7 +321,7 @@ def validate_module_metadata(path: Path, coordinate: Coordinate) -> None:
         raise ReleaseCandidateError(f"{path}: component {actual!r} != {expected!r}")
 
 
-def validate_archive_member_name(archive: Path, member_name: str) -> None:
+def validate_archive_member_name(archive: Path | str, member_name: str) -> None:
     """Reject path traversal and common credential/key material."""
     normalized = member_name.replace("\\", "/")
     path = PurePosixPath(normalized)
@@ -389,8 +389,8 @@ def inspect_zip(
                     with zipfile.ZipFile(io.BytesIO(data)) as classes:
                         for nested in classes.infolist():
                             validate_archive_member_name(
-                                archive,
-                                f"classes.jar!/{nested.filename}",
+                                f"{archive}!/classes.jar",
+                                nested.filename,
                             )
                             if nested.is_dir() or not nested.filename.endswith(".class"):
                                 continue
@@ -674,7 +674,7 @@ def validate_repository(
         )
 
     for prohibited in NON_PUBLISHED_ARTIFACTS:
-        if any(prohibited in path.parts for path in repository.rglob("*")):
+        if any(prohibited in path.relative_to(repository).parts for path in repository.rglob("*")):
             raise ReleaseCandidateError(
                 f"non-published build unit leaked into repository: {prohibited}"
             )
@@ -705,8 +705,8 @@ def validate_repository(
                 require_content=True,
                 expected_class_major=JAVA_21_CLASS_MAJOR,
             )
-            if coordinate.artifact in {"apm-model", "apm-plugin"} and class_count == 0:
-                raise ReleaseCandidateError(f"{binary}: binary JAR contains no classes")
+            if coordinate.artifact != "apm-bundle" and class_count == 0:
+                raise ReleaseCandidateError(f"{binary}: binary artifact contains no classes")
         if coordinate.sources:
             sources = next(path for path in files if path.name.endswith("-sources.jar"))
             inspect_zip(
@@ -772,7 +772,7 @@ def run(command: list[str], label: str) -> None:
 
 def wrapper() -> str:
     """Return the checked-in Gradle wrapper for this platform."""
-    return "gradlew.bat" if os.name == "nt" else "./gradlew"
+    return str(REPOSITORY_ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
 
 
 def safe_clean(repository: Path) -> None:
@@ -787,7 +787,8 @@ def safe_clean(repository: Path) -> None:
     target = repository.resolve()
     if target != allowed_root / "repository":
         raise ReleaseCandidateError(
-            f"refusing to clean non-canonical release repository: {target}"
+            f"refusing to clean non-canonical release repository: {target} "
+            "(custom --repository paths are supported with --verify-only)"
         )
     if target.exists():
         archive_root = REPOSITORY_ROOT / "build" / "release-candidate-archive"
@@ -880,6 +881,7 @@ def build_and_verify(arguments: argparse.Namespace) -> tuple[Path, Path]:
             "clean",
             "assembleDebug",
             f"-PapmRepositoryPath={repository}",
+            f"-PapmVersion={arguments.version}",
             "--refresh-dependencies",
             "--no-daemon",
         ],
@@ -895,6 +897,10 @@ def parse_arguments() -> argparse.Namespace:
         "--repository",
         type=Path,
         default=REPOSITORY_ROOT / "build" / "release-candidate" / "repository",
+        help=(
+            "Target Maven repository directory. Build mode writes only to the canonical "
+            "build/release-candidate/repository path; custom paths are supported with --verify-only."
+        ),
     )
     parser.add_argument(
         "--output-directory",

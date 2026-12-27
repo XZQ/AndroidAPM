@@ -77,8 +77,8 @@ internal class DiagnosticFileStore(
             if (active.exists() && active.length() > 0L && active.length() + encodedBytes.size > config.maxFileBytes) {
                 rotateLocked()
             }
-            FileOutputStream(segmentFile(0), true).bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.write(line)
+            FileOutputStream(segmentFile(0), true).use { stream ->
+                stream.write(encodedBytes)
             }
         }
     }

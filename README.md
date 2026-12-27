@@ -31,14 +31,14 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
 ## 核心能力
 
 - **采集覆盖**：启动、卡顿、内存、崩溃、ANR、网络、IO、SQLite、WebView、IPC、线程、GC、电量与渲染，共 15 个模块，按需注册。
-- **传输可靠**：稳定 `eventId` 贯穿全链路，SQLite durable outbox v4 持久化，claim/lease/expiry 支持多进程并发上传，上传成功才删除。语义是 at-least-once，服务端按 `eventId` 幂等去重。
+- **传输可靠**：稳定 `eventId` 贯穿全链路，SQLite durable outbox v5 持久化，claim/lease/expiry 支持多进程并发上传，上传成功才删除。语义是 at-least-once，服务端按 `eventId` 幂等去重。
 - **生产合规**：`PRODUCTION_STRICT` 在创建任何运行时资源前 fail-closed 校验；默认 PII 脱敏；同意撤回是隐私关闭而非优雅关闭；长期密钥不进 APK。
 - **开销受控**：入口有界队列（条数 + 估算字节）、模块级高水位隔离、单 worker 有序管线、固定阶段尾延迟证据、带迟滞的 AutoThrottle。
 - **可运维**：独立本地诊断 journal 与 ZIP 导出、`sdk_health` 双通道、按稳定 reason 归因的丢弃计数，以及 codec/SQLite/dispatcher 的固定性能预算。
 
 ## 当前基线
 
-基线日期：2026-12-24。
+基线日期：2026-12-27。
 
 | 项 | 值 |
 |---|---|
@@ -46,8 +46,8 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
 | 构建链 | Gradle 9.6.0 / AGP 9.5.2 / Kotlin 2.2.21（AGP 内置 Kotlin）/ Java 21 toolchain |
 | Android | compileSdk 36 / minSdk 24 / targetSdk 34，Java 21 字节码 |
 | 消费方下限 | AAR 元数据 `minCompileSdk=36`；`com.apm:apm-plugin` 随附 AGP 9.5.2 → 接入方须 AGP 9.x、JDK 21 |
-| 规模 | 27 个构建单元（25 个 subproject + 2 个 included build）、170 个主源码文件、132 个 Gradle 测试/benchmark 源文件，另有 5 个 Python 测试文件 |
-| 测试 | 133 suites / 1023 tests（根 Android 127/935、model 5/65、plugin 1/23）+ 61 项 Python 测试，0 failures / 0 errors / 0 skips |
+| 规模 | 27 个构建单元（25 个 subproject + 2 个 included build）、171 个主源码文件、132 个 Gradle 测试/benchmark 源文件，另有 5 个 Python 测试文件 |
+| 测试 | 133 suites / 1039 tests（根 Android 127/949、model 5/66、plugin 1/24）+ 63 项 Python 测试，0 failures / 0 errors / 0 skips |
 | 门禁 | `python tools/verify_ci.py`：公开 ABI、四组依赖指纹、发布候选、隔离 consumer、强制重跑测试、文档 |
 
 详细状态见 [项目文档](docs/Android_APM_项目文档.md)，换机接手见 [交接快照](docs/PROJECT_HANDOFF.md)，模块设计见 [架构文档](docs/architecture/README.md)，版本与公开面规则见 [API 兼容策略](docs/API_COMPATIBILITY.md)。
@@ -65,10 +65,10 @@ SDK 默认使用 `COMPATIBILITY`。生产接入可显式启用 `PRODUCTION_STRIC
   -> Apm.emit（调用线程捕获 epoch 时间/线程及 payload；异步边界冻结 fields/globalContext/extras）
   -> 有界队列 2048 条 / 8 MiB 估算保留内存（75% 高水位后，NORMAL/LOW 单模块默认最多占总容量 50%；
      高优事件可替换足够数量的最低优先级事件；worker 无锁释放占用，并发冲突最多等待 250 us）
-  -> 可选聚合 -> 限流 -> 默认 PII 脱敏
+  -> 签名动态采样 ->（开启聚合时先 PII 脱敏再聚合）-> 动态限流 ->（直接事件在此 PII 脱敏）
   -> appendBatch（单轮最多 32 条）
-  -> SQLite durable outbox v4（50,000 行 / 64 MiB 活跃 payload，单事件软上限 256 KiB，
-     eventId 唯一，v4 新增 claim 排序索引）
+  -> SQLite durable outbox v5（50,000 行 / 64 MiB 活跃 payload，单事件软上限 256 KiB，
+     eventId 唯一，v4 新增 claim 排序索引、v5 移除冗余 lease-expiry 索引）
   -> claim(owner, lease, expiry) -> PersistentUploadWorker
   -> BatchApmUploader / HttpApmUploader / 自定义 uploader
   -> 接入方 Collector
@@ -383,7 +383,7 @@ threads.registerThreadPool("image-loader", imageExecutor)
 
 `WebviewModule.uninstall` 会恢复原 delegate。Render 在 Activity 可见期使用 API 24+ `FrameMetrics`；公共 Android API 不提供稳定 GPU overdraw 计数器，因此不宣称自动采集 overdraw。
 
-IO 的 Java 层同样使用显式 `wrapInputStream` / `wrapOutputStream`，不劫持全局任意 Java 流。Native PLT Hook 路径按 `throughputWindow` 每累计指定操作数输出一次 `io_throughput`（Java wrapper 不产生该事件）；Java wrapper 用 ThreadLocal 标记抑制同线程同步 Native 回调，既不双计常规文件流，也不漏掉内存/自定义流。若自定义流把底层 syscall 转交另一线程，ThreadLocal 无法跨线程关联，此时应只启用 wrapper 或 Native 路径之一。GC 分配率与回收率来自后台线程上的相邻 ART 累计字节计数窗口；任一计数缺失或重置的窗口会跳过对应派生维度，并保留可计算的 GC/Heap 检测。
+IO 的 Java 层同样使用显式 `wrapInputStream` / `wrapOutputStream`，不劫持全局任意 Java 流。Java wrapper 与 Native PLT Hook 路径共用 `throughputWindow` 累计操作数并在达到窗口时输出 `io_throughput`；Java wrapper 用 ThreadLocal 标记抑制同线程同步 Native 回调，既不双计常规文件流，也不漏掉内存/自定义流。若自定义流把底层 syscall 转交另一线程，ThreadLocal 无法跨线程关联，此时应只启用 wrapper 或 Native 路径之一。GC 分配率与回收率来自后台线程上的相邻 ART 累计字节计数窗口；任一计数缺失或重置的窗口会跳过对应派生维度，并保留可计算的 GC/Heap 检测。
 
 ### 8. 慢方法 ASM 插桩
 

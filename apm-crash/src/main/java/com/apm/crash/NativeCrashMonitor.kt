@@ -233,9 +233,18 @@ object NativeCrashMonitor {
             }
 
             // 查找最近修改的 tombstone 文件；Android 12+ 同目录还有 protobuf 版本（*.pb），不能按文本解析
-            val recentFile = tombstoneDir.listFiles()
-                ?.filter { it.name.startsWith(TOMBSTONE_FILE_PREFIX) && !it.name.endsWith(TOMBSTONE_PROTOBUF_SUFFIX) }
-                ?.maxByOrNull { it.lastModified() }
+            val files = tombstoneDir.listFiles()
+            if (files == null) {
+                // 目录本身可 stat 但 SELinux 拒绝 readdir 时 listFiles 返回 null，同样记录诊断警告。
+                logger?.w(
+                    "Tombstone scan unavailable: $TOMBSTONE_DIR is not readable by this app; " +
+                        "native crash fallback evidence is lost"
+                )
+                return
+            }
+            val recentFile = files
+                .filter { it.name.startsWith(TOMBSTONE_FILE_PREFIX) && !it.name.endsWith(TOMBSTONE_PROTOBUF_SUFFIX) }
+                .maxByOrNull { it.lastModified() }
                 ?: return
 
             // 检查是否是上次之后的新 crash

@@ -158,6 +158,9 @@ class HttpApmUploader(
      * @return true 表示完整批次上传成功
      */
     override fun uploadBatch(events: List<ApmEvent>): Boolean {
+        // Clear any Retry-After hint from a prior attempt before early returns so local rejection,
+        // oversize failure, or empty-batch success never reuses a stale server backoff.
+        lastRetryAfterMs = null
         if (stopped) return false
         if (events.isEmpty()) {
             return true
@@ -250,6 +253,9 @@ class HttpApmUploader(
                 requestMethod = METHOD_POST
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
+                // Never auto-follow redirects: 301/302/303 downgrade POST to GET (silently losing
+                // payloads on legacy 200 ACK paths) and cross-host redirects leak auth headers.
+                instanceFollowRedirects = false
                 // 根据序列化格式设置 Content-Type
                 val contentType = when (serializationFormat) {
                     SerializationFormat.PROTOBUF -> CONTENT_TYPE_PROTOBUF

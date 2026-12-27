@@ -1,6 +1,6 @@
 # apm-otel-exporter 模块
 
-> 同步日期：2026-12-24
+> 同步日期：2026-12-27
 
 ## 真实边界
 
@@ -24,9 +24,9 @@ Span/Metric/Log 带：
 - service/resource attributes
 - module/name/kind/severity/priority
 - process/thread/scene/foreground
-- fields/extras
+- fields/globalContext（`context.*`）/extras
 - timestamp/duration/status（按 signal 可用字段）
-- collectorEndpoint metadata
+- collectorEndpoint metadata（Span/Metric/Log 统一携带）
 
 当事件没有 trace/span id 时，Span exporter 基于事件稳定 `eventId` 生成本地 ID：traceId 为 `SHA-256(eventId)` 前 16 字节、spanId 为 `SHA-256("span:" + eventId)` 前 8 字节的小写十六进制。重复导出同一事件得到相同 ID；不同事件即使来自同一 module/同一毫秒也不会被合并进同一条 trace；traceId 与 spanId 互不派生。这不等于分布式上下文传播。
 

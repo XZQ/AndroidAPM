@@ -1,6 +1,6 @@
 # AndroidAPM 公共 API 兼容策略
 
-> 同步日期：2026-12-24｜当前 SDK 版本：0.2.0
+> 同步日期：2026-12-27｜当前 SDK 版本：0.2.0
 
 ## 目标与范围
 
@@ -139,3 +139,26 @@ BigDecimal 在 toPlainString 前用 precision/scale/signum 的 Long 算术计算
 |---|---|---|
 | apm-trace / `<span name>` | `duration_ms`（snake_case，与全仓 camelCase 约定不一致） | `durationMs` |
 | apm-memory / `native_heap_stats` | `nativeTotalAllocBytes`、`nativeTotalFreeBytes`（Debug API 下并非累计量，而是瞬时值） | `nativeAllocatedBytes`、`nativeFreeBytes` |
+
+**新增弃用遗留 API（计划 0.3.0 移除，公开 ABI 零变化）**：
+
+| 模块 / 接口 | 已弃用方法 | 替代方法 |
+|---|---|---|
+| apm-storage / `PendingEventStore` | `readPending`、`deletePending`、`markRetry` | `claimPending`、`acknowledgeClaim`、`discardClaim`、`failClaim` |
+
+## 2026-12-27 事件字段与遗留开关/方法弃用
+
+本轮同样遵守 append-only 与 0.2.x 二进制兼容规则，公开 ABI 零变化；下列旧键与声明标记弃用并计划于 0.3.0 移除：
+
+**新增弃用事件字段（同一事件内与规范键并存、取值相同）**：
+
+| 模块 / 事件 | 已弃用键 | 规范键 |
+|---|---|---|
+| apm-io / `io_issue`（`IoModule.onIoOperation` 路径） | `opType`（与 `NativeIoHook` 上报的 `operation` 不一致） | `operation` |
+
+**新增弃用公开声明（计划 0.3.0 移除，公开 ABI 零变化）**：
+
+| 模块 / 类型 | 已弃用声明 | 说明 / 替代 |
+|---|---|---|
+| apm-memory / `MemoryConfig` | `enableForkHprofDump` | 不依赖私有 ART 符号无法安全挂起 VM，native 层已 fail-closed 返回 `FORK_ERROR` 并自动回退直接 `Debug.dumpHprofData` |
+| apm-plugin / `ApmClassTransformer` | `transformJar`、`transformDirectory` | AGP 9 生产路径统一经 `AsmClassVisitorFactory` 调用 `createClassVisitor` |

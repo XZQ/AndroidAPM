@@ -132,10 +132,11 @@ event 的 map 合并和对象构建延迟到 dispatcher worker。宿主 context 
 ```text
 resolve lazy event
   -> DynamicEventPolicy.sample (global -> module -> event)
-  -> EventAggregator.process (when enabled and not already aggregated)
+  -> [when aggregation enabled and not preAggregated]
+       PiiSanitizer.sanitizeFrozen -> EventAggregator.process
   -> DynamicEventPolicy.rateLimit + RateLimiter.tryAcquire
        ERROR/FATAL bypass
-  -> PiiSanitizer.sanitize (when enabled)
+  -> [when not already sanitized] PiiSanitizer.sanitizeFrozen
   -> EventStore.appendBatch
   -> durable store: PersistentUploadWorker.signal
      non-durable store: uploader.upload each event
@@ -149,7 +150,7 @@ resolve lazy event
 
 ### 聚合维护
 
-启用聚合时，`apm-aggregation` 定期 flush 过期窗口。聚合输出以 `preAggregated` 标记重新入队，避免二次聚合。桶只保留已脱敏输入；周期和关闭 flush 直接写 store/交 uploader，避免重复执行宿主规则。
+启用聚合时，`apm-aggregation` 定期 flush 过期窗口。聚合输出以 `preAggregated` 标记重新入队，避免二次聚合。桶只保留已脱敏输入；周期 flush 经 `preAggregated=true` 重新入队（跳过二次聚合与脱敏、保留限流），关闭 flush 直接写 store/交 uploader，均不再重复执行脱敏规则。
 
 ## 6. PersistentUploadWorker
 
@@ -248,7 +249,7 @@ Worker 的失败等待以 `System.nanoTime` 截止时间为准，新落盘 signa
 - drop count/rate
 - dispatcher module-isolation drop count（同时计入总 drop）
 - queue size / queue estimated bytes（仅 dispatcher 入口队列）
-- outbox queue size（仅 durable outbox 深度；无持久 worker 时为 -1，不与 dispatcher backlog 混用）
+- outbox queue size（仅 durable outbox 深度；无持久 worker 时 `SdkHealthReport.outboxQueueSize` 为 `null`（内部哨兵 `-1`），事件字段省略，不与 dispatcher backlog 混用）
 - dispatcher fixed-stage count/average/P95-upper-bound/max latency
 - average/max upload latency
 - internal error count
