@@ -261,6 +261,20 @@ internal class ApmDispatcher(
      * 调用线程只做入队，聚合/限流/脱敏/存储全部在 worker 线程执行。
      */
     fun dispatch(event: ApmEvent) {
+        dispatchWithResult(event)
+    }
+
+    /**
+     * Dispatches one event and reports whether the bounded ingress queue accepted it.
+     *
+     * This is the ordinary-path equivalent of [dispatchCriticalSync]: an acknowledged IPC
+     * consumer must retain its ready file when admission rejected the event, otherwise a
+     * queue-full or shutdown drop would delete the only durable copy of the telemetry.
+     *
+     * @param event event to enqueue
+     * @return true when the queue admitted the event; false when it was dropped
+     */
+    internal fun dispatchWithResult(event: ApmEvent): Boolean {
         selfMonitor?.recordEmit()
         // stop 之后直接拒绝新事件，避免关闭期间出现尾部写入。
         if (shutdown) {
@@ -269,13 +283,13 @@ internal class ApmDispatcher(
                 logger.d("Dispatcher already shutdown, drop ${event.module}/${event.name}")
             }
             selfMonitor?.recordDrop(event.priority, SdkDropReason.DISPATCHER_SHUTDOWN)
-            return
+            return false
         }
 
         // Directly constructed module events may still reference mutable host maps.
         val eventSnapshot = snapshotEvent(event)
 
-        enqueue(
+        return enqueue(
             QueuedEvent(
                 event = eventSnapshot,
                 priority = eventSnapshot.priority,
@@ -326,8 +340,9 @@ internal class ApmDispatcher(
      * 入队一个事件；队列满时丢弃并计入自监控。
      *
      * @param queued 待入队元素
+     * @return true 表示入队成功，false 表示已被拒绝（丢弃已计入自监控）
      */
-    private fun enqueue(queued: QueuedEvent) {
+    private fun enqueue(queued: QueuedEvent): Boolean {
         // Producer fast path never waits when uncontended; rare micro-overlap waits up to
         // ADMISSION_LOCK_WAIT_MICROS instead of dropping healthy events on an empty queue.
         if (!tryAcquireAdmissionLock()) {
@@ -335,13 +350,13 @@ internal class ApmDispatcher(
                 logger.d("Dispatcher admission busy, drop priority=${queued.priority}")
             }
             selfMonitor?.recordDrop(queued.priority, SdkDropReason.DISPATCHER_ADMISSION_BUSY)
-            return
+            return false
         }
         try {
             // A producer may have passed the outer check before revocation cleared the queue.
             if (shutdown) {
                 selfMonitor?.recordDrop(queued.priority, SdkDropReason.DISPATCHER_SHUTDOWN)
-                return
+                return false
             }
             // A single event can never fit this queue regardless of priority or evictions.
             if (queued.estimatedBytes > effectiveMaxQueuedBytes) {
@@ -352,7 +367,7 @@ internal class ApmDispatcher(
                     )
                 }
                 selfMonitor?.recordDrop(queued.priority, SdkDropReason.DISPATCHER_BYTE_BUDGET)
-                return
+                return false
             }
 
             // Once the shared queue is pressured, preserve capacity for other modules without
@@ -368,12 +383,12 @@ internal class ApmDispatcher(
                     )
                 }
                 selfMonitor?.recordDispatcherModuleIsolationDrop(queued.priority)
-                return
+                return false
             }
 
             // The common path remains one non-blocking offer under producer admission.
             if (offerTracked(queued)) {
-                return
+                return true
             }
 
             val bytePressure = !hasByteCapacity(queued.estimatedBytes)
@@ -387,7 +402,7 @@ internal class ApmDispatcher(
             // Worker release runs concurrently without admissionLock; if capacity just cleared,
             // retry offer before evicting any lower-priority event.
             if (queue.remainingCapacity() > 0 && hasByteCapacity(queued.estimatedBytes) && offerTracked(queued)) {
-                return
+                return true
             }
             val selectedVictims = selectEvictionVictims(
                 incomingPriority = queued.priority,
@@ -410,11 +425,11 @@ internal class ApmDispatcher(
                     }
                 }
                 if (offerTracked(queued)) {
-                    return
+                    return true
                 }
             } else if (offerTracked(queued)) {
                 // Worker may have drained a batch while scanning victims.
-                return
+                return true
             }
 
             val reason = if (!hasByteCapacity(queued.estimatedBytes)) {
@@ -426,6 +441,7 @@ internal class ApmDispatcher(
                 logger.d("Dispatcher capacity full, drop priority=${queued.priority} reason=$reason")
             }
             selfMonitor?.recordDrop(queued.priority, reason)
+            return false
         } finally {
             admissionLock.unlock()
         }

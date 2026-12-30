@@ -1,10 +1,25 @@
 package com.apm.memory
 
+import com.apm.core.Apm
 import com.apm.core.ApmExecutors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+
+/**
+ * Runs one periodic sampling tick without cancelling subsequent fixed-delay executions.
+ *
+ * `scheduleWithFixedDelay` permanently suppresses a periodic task after an uncaught exception,
+ * so one recoverable PSS/Debug failure would otherwise stop memory sampling for the session.
+ */
+internal inline fun runSamplingTick(sample: () -> Unit, onFailure: (Exception) -> Unit) {
+    try {
+        sample()
+    } catch (error: Exception) {
+        onFailure(error)
+    }
+}
 
 /**
  * 内存采样调度器。
@@ -38,7 +53,7 @@ internal class MemorySampleScheduler(private val sampleAction: () -> Unit) {
         future?.cancel(false)
         future = try {
             executor.scheduleWithFixedDelay(
-                { sampleAction() },
+                { runSamplingTick(sampleAction, ::recordSamplingFailure) },
                 INITIAL_DELAY_MS,
                 intervalMs,
                 TimeUnit.MILLISECONDS
@@ -58,10 +73,15 @@ internal class MemorySampleScheduler(private val sampleAction: () -> Unit) {
      */
     fun captureNow(action: () -> Unit) {
         try {
-            executor.execute(action)
+            executor.execute { runSamplingTick(action, ::recordSamplingFailure) }
         } catch (_: RejectedExecutionException) {
             // stop() 之后到达的系统回调直接丢弃，绝不让异常经系统回调抛到宿主主线程
         }
+    }
+
+    /** Makes one recoverable sampling failure visible without killing the periodic task. */
+    private fun recordSamplingFailure(error: Exception) {
+        Apm.recordInternalError(ERROR_SAMPLE_TICK, error)
     }
 
     /** 停止调度器，取消任务并关闭执行器。 */
@@ -75,5 +95,7 @@ internal class MemorySampleScheduler(private val sampleAction: () -> Unit) {
         private const val THREAD_NAME = "memory-sampler"
         /** 初始延迟：0，启动后立即执行第一次采样。 */
         private const val INITIAL_DELAY_MS = 0L
+        /** 自监控 tag：单轮采样失败（周期任务继续存活）。 */
+        private const val ERROR_SAMPLE_TICK = "memory_sample_tick"
     }
 }

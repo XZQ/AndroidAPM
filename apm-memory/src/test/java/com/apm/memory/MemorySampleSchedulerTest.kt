@@ -76,6 +76,26 @@ class MemorySampleSchedulerTest {
         }
     }
 
+    /** 单轮可恢复异常不得取消 scheduleWithFixedDelay 的后续周期。 */
+    @Test
+    fun `recoverable sample failure does not cancel periodic sampling`() {
+        val fires = AtomicInteger(0)
+        val successfulFires = CountDownLatch(2)
+        val scheduler = MemorySampleScheduler {
+            if (fires.incrementAndGet() == 1) {
+                throw IllegalStateException("transient PSS failure")
+            }
+            successfulFires.countDown()
+        }
+        try {
+            scheduler.start(FAST_INTERVAL_MS)
+            assertTrue(successfulFires.await(AWAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            assertTrue("sampling must continue after one failure", fires.get() >= 3)
+        } finally {
+            scheduler.stop()
+        }
+    }
+
     /** stop 后的重调度被静默拒绝，不向宿主线程抛异常。 */
     @Test
     fun `reschedule after stop is silently rejected`() {

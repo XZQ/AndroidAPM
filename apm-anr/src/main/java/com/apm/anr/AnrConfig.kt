@@ -31,6 +31,21 @@ data class AnrConfig(
     /** 堆栈采样间隔（毫秒）。 */
     val stackSampleIntervalMs: Long = DEFAULT_STACK_SAMPLE_INTERVAL_MS
 ) {
+    init {
+        // These values are consumed by Thread.sleep, CharArray allocation and bounded loops on
+        // the watchdog/analysis threads. Failing at construction prevents a started-but-silent
+        // ANR monitor (e.g. a negative checkIntervalMs kills the watchdog on its first sleep).
+        require(checkIntervalMs > 0) { "checkIntervalMs must be positive: $checkIntervalMs" }
+        require(anrTimeoutMs > 0) { "anrTimeoutMs must be positive: $anrTimeoutMs" }
+        require(maxStackTraceLength > 0) { "maxStackTraceLength must be positive: $maxStackTraceLength" }
+        require(anrDeduplicationWindowMs > 0) {
+            "anrDeduplicationWindowMs must be positive: $anrDeduplicationWindowMs"
+        }
+        require(anrSevereThresholdMs > 0) { "anrSevereThresholdMs must be positive: $anrSevereThresholdMs" }
+        require(stackSampleCount > 0) { "stackSampleCount must be positive: $stackSampleCount" }
+        require(stackSampleIntervalMs > 0) { "stackSampleIntervalMs must be positive: $stackSampleIntervalMs" }
+    }
+
     companion object {
         /** 默认检查间隔：5 秒。 */
         private const val DEFAULT_CHECK_INTERVAL_MS = 5000L

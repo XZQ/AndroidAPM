@@ -38,11 +38,14 @@ internal class NativeHeapMonitor {
         if (!enabled) {
             return NativeHeapStats()
         }
+        // Read the instantaneous allocation figure once: two separate Debug calls can observe
+        // different allocations and produce self-contradictory current/allocated fields.
+        val allocatedBytes = Debug.getNativeHeapAllocatedSize()
         return NativeHeapStats(
-            currentBytes = Debug.getNativeHeapAllocatedSize(),
+            currentBytes = allocatedBytes,
             peakBytes = 0L, // Debug API 不直接提供峰值
             allocCount = 0L, // Debug API 不直接提供分配次数
-            totalAllocBytes = Debug.getNativeHeapAllocatedSize(),
+            totalAllocBytes = allocatedBytes,
             totalFreeBytes = Debug.getNativeHeapFreeSize()
         )
     }

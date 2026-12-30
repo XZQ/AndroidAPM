@@ -563,14 +563,11 @@ class NativeIoHook(private val config: IoConfig) {
      */
     private fun countOpenFds(): Int {
         return try {
-            val fdDir = File(PROC_FD_PATH)
-            if (fdDir.exists() && fdDir.isDirectory) {
-                fdDir.listFiles()?.size ?: 0
-            } else {
-                0
+            countFdDirectoryEntries(File(PROC_FD_PATH)) { error ->
+                // /proc/self/fd 不可读时降级为 0，但必须可观测，否则 FD 泄漏检测静默失效。
+                Apm.recordInternalError(ERROR_TAG_FD_COUNT, error)
             }
         } catch (error: Exception) {
-            // /proc/self/fd 不可读时降级为 0，但必须可观测，否则 FD 泄漏检测静默失效。
             Apm.recordInternalError(ERROR_TAG_FD_COUNT, error)
             0
         }
@@ -1273,4 +1270,28 @@ class NativeIoHook(private val config: IoConfig) {
         /** 零拷贝优化建议文案。 */
         private const val SUGGESTION_ZERO_COPY = "Consider FileChannel.transferTo / sendfile"
     }
+}
+
+/**
+ * Counts readable /proc/self/fd entries without conflating a failed readdir with "zero open FDs".
+ *
+ * @param fdDir directory to inspect
+ * @param onUnavailable invoked once when the directory exists but cannot be enumerated
+ * @return entry count, or 0 when the directory is absent or unreadable
+ */
+internal fun countFdDirectoryEntries(fdDir: File, onUnavailable: (Exception) -> Unit): Int {
+    if (!fdDir.exists() || !fdDir.isDirectory) {
+        return 0
+    }
+    val entries = try {
+        fdDir.listFiles()
+    } catch (error: Exception) {
+        onUnavailable(error)
+        return 0
+    }
+    if (entries == null) {
+        onUnavailable(IllegalStateException("${fdDir.path} is not readable (listFiles returned null)"))
+        return 0
+    }
+    return entries.size
 }

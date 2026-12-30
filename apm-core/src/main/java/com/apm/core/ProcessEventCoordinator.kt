@@ -274,8 +274,10 @@ class ProcessEventCoordinator internal constructor(
                 onDrop?.invoke(eventSnapshot.priority, SdkDropReason.IPC_PENDING_BYTE_BUDGET)
                 return
             }
-            pendingEvents.offer(PendingEvent(eventSnapshot, estimatedBytes))
+            // Publish the count before the queue element: a writer that polls between the two
+            // operations must never decrement a reservation that does not exist yet.
             pendingEventCount.incrementAndGet()
+            pendingEvents.offer(PendingEvent(eventSnapshot, estimatedBytes))
         } finally {
             producerLock.unlock()
         }
@@ -793,7 +795,16 @@ class ProcessEventCoordinator internal constructor(
         pendingFlush = null
         // 若同意已撤回，严禁在 stop 尾声继续 flush 待发缓冲为新 .ipc 文件。
         if (consentRevoked) {
-            dropAllPending(SdkDropReason.CONSENT_REVOKED)
+            // 与 stopAndClearForConsentRevocation 一致：持写锁等待所有已过门禁的 producer
+            // 与在途 flush 退出读锁后再清空，避免 dropAllPending 之后仍残留一条 pending
+            // 被已排队的 writer 任务消费（该 producer 已通过 started/consentRevoked 门禁）。
+            val lifecycleWrite = lifecycleLock.writeLock()
+            lifecycleWrite.lock()
+            try {
+                dropAllPending(SdkDropReason.CONSENT_REVOKED)
+            } finally {
+                lifecycleWrite.unlock()
+            }
         } else {
             // 关闭前提交最终 flush，避免缓冲中的事件丢失
             writeExecutor?.let { executor -> runCatching { executor.execute { flushPendingEvents() } } }

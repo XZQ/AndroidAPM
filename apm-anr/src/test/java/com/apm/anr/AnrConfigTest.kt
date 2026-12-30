@@ -49,4 +49,17 @@ class AnrConfigTest {
         assertEquals(10_000L, config.anrTimeoutMs)
         assertFalse(config.enableAnrMonitor)
     }
+
+    /** 非法时间/长度参数必须在构造期失败，而不是让 watchdog 线程静默退出。 */
+    @Test
+    fun `invalid timing and length values fail at construction`() {
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(checkIntervalMs = 0L) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(checkIntervalMs = -1L) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(anrTimeoutMs = 0L) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(maxStackTraceLength = 0) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(anrDeduplicationWindowMs = 0L) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(anrSevereThresholdMs = -1L) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(stackSampleCount = 0) }
+        assertThrows(IllegalArgumentException::class.java) { AnrConfig(stackSampleIntervalMs = 0L) }
+    }
 }

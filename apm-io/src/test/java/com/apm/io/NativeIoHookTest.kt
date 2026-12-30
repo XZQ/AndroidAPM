@@ -2,6 +2,8 @@ package com.apm.io
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -317,6 +319,26 @@ class NativeIoHookTest {
             assertEquals(1, counts[TEST_PATH])
         } finally {
             hook.destroy()
+        }
+    }
+
+    /** listFiles()==null 表示 readdir 失败，不能被静默当成「0 个 FD」。 */
+    @Test
+    fun `unreadable fd directory is observable instead of zero fds`() {
+        val failures = mutableListOf<Exception>()
+        val directory = Files.createTempDirectory("apm-io-fd-test").toFile()
+        try {
+            File(directory, "0").createNewFile()
+            assertEquals(1, countFdDirectoryEntries(directory) { failures += it })
+            assertTrue(failures.isEmpty())
+
+            val unreadable = object : File(directory.path) {
+                override fun listFiles(): Array<File>? = null
+            }
+            assertEquals(0, countFdDirectoryEntries(unreadable) { failures += it })
+            assertEquals(1, failures.size)
+        } finally {
+            directory.deleteRecursively()
         }
     }
 

@@ -348,8 +348,9 @@ object Apm {
                 if (event.priority == ApmPriority.CRITICAL) {
                     dispatcher.dispatchCriticalSync(event)
                 } else {
-                    dispatcher.dispatch(event)
-                    true
+                    // Queue admission is the downstream hand-off point for ordinary events:
+                    // returning false retains the ready file for at-least-once retry.
+                    dispatcher.dispatchWithResult(event)
                 }
             }
             coordinator.onDrop = { priority, reason -> selfMonitor?.recordDrop(priority, reason) }

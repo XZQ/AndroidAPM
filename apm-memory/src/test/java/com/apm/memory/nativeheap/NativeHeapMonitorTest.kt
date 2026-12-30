@@ -49,6 +49,8 @@ class NativeHeapMonitorTest {
         val stats = monitor.getStats()
         assertTrue(stats.currentBytes >= 0L)
         assertTrue(stats.totalFreeBytes >= 0L)
+        // 同一份快照的瞬时分配量只能读取一次，规范键与总量别名不得互相矛盾。
+        assertEquals(stats.currentBytes, stats.totalAllocBytes)
         // 启用状态下上报走 Apm.emit（未初始化时安全丢弃）
         monitor.reportStats(TEST_SCENE)
     }

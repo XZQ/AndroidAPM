@@ -15,6 +15,7 @@ import com.apm.storage.EventStore
 import com.apm.storage.EventStoreAppendResult
 import com.apm.uploader.ApmUploader
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -48,6 +49,36 @@ class ApmDispatcherTest {
         assertTrue(store.events.isEmpty())
         assertTrue(uploader.events.isEmpty())
         assertEquals(1L, selfMonitor.getDropCount(SdkDropReason.DISPATCHER_SHUTDOWN))
+    }
+
+    /** IPC 消费方必须拿到真实入队结果：预算拒绝或关闭都不能被当成已受理。 */
+    @Test
+    fun `dispatchWithResult reports admission rejection`() {
+        val dispatcher = ApmDispatcher(
+            store = RecordingStore(),
+            uploader = RecordingUploader(),
+            logger = RecordingLogger(),
+            maxQueuedBytes = 1L
+        )
+
+        assertFalse(dispatcher.dispatchWithResult(createEvent(name = "over_budget")))
+        dispatcher.shutdown()
+        assertFalse(dispatcher.dispatchWithResult(createEvent(name = "after_shutdown")))
+    }
+
+    /** 正常入队返回 true，供确认型 IPC 消费方删除 ready 文件。 */
+    @Test
+    fun `dispatchWithResult reports successful admission`() {
+        val latch = CountDownLatch(1)
+        val dispatcher = ApmDispatcher(
+            store = RecordingStore(),
+            uploader = RecordingUploader(latch),
+            logger = RecordingLogger()
+        )
+
+        assertTrue(dispatcher.dispatchWithResult(createEvent(name = "accepted")))
+        assertTrue(latch.await(AWAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        dispatcher.shutdown()
     }
 
     /** 正常关闭前的事件仍应被处理。 */

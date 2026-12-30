@@ -9,6 +9,7 @@ import com.apm.uploader.ApmUploader
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.createTempDirectory
 
 /**
@@ -172,6 +173,70 @@ class ProcessEventCoordinatorTest {
         }
     }
 
+    /**
+     * A normal [ProcessEventCoordinator.stop] that overlaps revocation takes the consent branch:
+     * the closed gate must attribute late producers and the final drain must publish no files.
+     * This covers the stop() consent path that stopAndClearForConsentRevocation does not exercise.
+     */
+    @Test
+    fun `stop after consent revocation drops pending and publishes nothing`() {
+        val dir = createTempDirectory(prefix = "apm-ipc-consent-stop").toFile()
+        try {
+            val drops = mutableListOf<Pair<ApmPriority, SdkDropReason>>()
+            val coordinator = ProcessEventCoordinator(dir, isUploaderProcess = false)
+            coordinator.onDrop = { priority, reason -> drops += priority to reason }
+            coordinator.start()
+
+            coordinator.closeForConsentRevocation()
+            coordinator.writeFrozenEvent(ApmEvent(module = "ipc", name = "late"), 16L)
+            coordinator.stop()
+
+            assertEquals(0, coordinator.pendingBufferSize())
+            assertEquals(0L, coordinator.pendingBufferBytes())
+            assertEquals(0, dir.listFilesByExtension(READY_EXTENSION).size)
+            assertEquals(0, dir.listFilesByExtension(TEMP_EXTENSION).size)
+            assertTrue(drops.any { it.second == SdkDropReason.CONSENT_REVOKED })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A producer racing the consent drain must observe the closed gate, never a resurrected pending. */
+    @Test
+    fun `concurrent producer cannot enqueue after consent revocation`() {
+        val dir = createTempDirectory(prefix = "apm-ipc-consent-race").toFile()
+        try {
+            val coordinator = ProcessEventCoordinator(dir, isUploaderProcess = false)
+            coordinator.start()
+            coordinator.closeForConsentRevocation()
+
+            val admitted = AtomicBoolean(false)
+            val threads = (1..4).map { index ->
+                Thread {
+                    repeat(50) {
+                        coordinator.writeFrozenEvent(
+                            ApmEvent(module = "ipc", name = "race_${index}_$it"),
+                            16L
+                        )
+                        if (coordinator.pendingBufferSize() > 0) {
+                            admitted.set(true)
+                        }
+                    }
+                }
+            }
+            threads.forEach { it.start() }
+            coordinator.stop()
+            threads.forEach { it.join(AWAIT_TIMEOUT_MS) }
+            threads.forEach { assertFalse("producer thread did not finish", it.isAlive) }
+
+            assertFalse("revoked coordinator must never accept a new pending event", admitted.get())
+            assertEquals(0, coordinator.pendingBufferSize())
+            assertEquals(0, dir.listFilesByExtension(READY_EXTENSION).size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** 上传进程扫描应消费已发布事件并删除 ready 文件。 */
     @Test
     fun `scanner consumes published ipc file and deletes it`() {
@@ -317,6 +382,41 @@ class ProcessEventCoordinatorTest {
             assertEquals(event.fields, stored.fields)
             assertEquals("remote_process", stored.extras["ipc_source"])
             assertEquals(0, dir.listFilesByExtension(READY_EXTENSION).size)
+            scanner.stop()
+        } finally {
+            dispatcher.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** 普通事件入队被拒时，确认型消费方必须保留 ready 文件供 at-least-once 重试。 */
+    @Test
+    fun `ordinary ipc event rejected by queue retains ready file`() {
+        val dir = createTempDirectory(prefix = "apm-ipc-admission-test").toFile()
+        val dispatcher = ApmDispatcher(
+            store = FailOnceStore(),
+            uploader = AcceptingUploader,
+            logger = NoOpLogger,
+            maxQueuedBytes = 1L
+        )
+        try {
+            val writer = ProcessEventCoordinator(dir, isUploaderProcess = false)
+            writer.start()
+            writer.writeEvent(ApmEvent(module = "ipc", name = "ordinary"))
+            writer.flushPendingNow()
+            writer.stop()
+            assertEquals(1, dir.listFilesByExtension(READY_EXTENSION).size)
+
+            val scanner = ProcessEventCoordinator(
+                ipcDir = dir,
+                isUploaderProcess = true,
+                scanIntervalMs = LONG_SCAN_INTERVAL_MS
+            )
+            scanner.onRemoteEventResult = dispatcher::dispatchWithResult
+            scanner.start()
+            scanner.scanAndConsumeNow()
+
+            assertEquals(1, dir.listFilesByExtension(READY_EXTENSION).size)
             scanner.stop()
         } finally {
             dispatcher.shutdown()
