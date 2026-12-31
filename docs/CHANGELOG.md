@@ -2,6 +2,14 @@
 
 > 精简索引：只保留每个时间点的结论与影响，逐项证据、命令输出和真机原始数据在链接文档中。README 只描述当前事实；实际状态以源码与 `python tools/verify_ci.py` 为准。
 
+## 2026-12-31
+
+- **第六轮全仓审查：确定性清理与基线同步（公开 ABI 零变化）**。承接 2026-12-30 提交 `8b95c74` 的第三方审查修复（133 suites / 1047 tests），本轮通读当前树后落地高确信修复并同步文档基线：
+  - **冗余**：移除 `ApmSlowMethodPlugin.kt` 因改用 `instrumentationContext.apiVersion` 而遗留的未使用 `Opcodes` 导入；移除 `MainActivity` 零引用的 `NANOS_PER_MILLISECOND` 常量。
+  - **低效**：`ApmConfig.snapshotForRuntime()` 去掉 `mapValues` 之后的冗余 `.toMap()` 二次拷贝（`mapValues` 已返回新的 Map）。
+  - **一致性**：`HprofDumper` 四处 KDoc（类说明、`dumpInternal`、`waitForChild`、`nativeForkAndDump`）改为描述 native 层恒返回 `FORK_ERROR` 的 fail-closed 事实，不再把「子进程 PID / 超时杀进程」写成生产主路径；`AGENTS.md`、`README.md`、`Android_APM_项目文档.md`、`PROJECT_HANDOFF.md` 的测试基线由 1039/949 更新为实测 1047/957，同步日期与基线日期对齐当前树。
+- **验证**：`python tools/verify_ci.py` PASSED（133 suites / 1047 tests、0 failures/errors、24 ABI 基线、四组依赖指纹、25 坐标发布候选与独立 consumer、40 Markdown / 165 links）；另执行 `git diff --check` 与 `:apm-memory:compileDebugKotlin` 复核门禁运行期间的注释改动。`HISTORICAL_VERIFICATION.md` 的 2026-12-27 记录保留当时的 1039 实测值，不追溯改写。
+
 ## 2026-12-27
 
 - **第五轮全仓审查：跨 27 个构建单元、Native C/JNI、Python 门禁与 40 份文档的系统性缺陷与一致性修复（公开 ABI 零变化）**。并行通读全仓后落地高确信修复，涉公开契约/架构取舍的项单独留作审查清单：

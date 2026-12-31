@@ -374,7 +374,7 @@ enum class BizContextCaptureMode {
  * process routing, headers, or sanitization rules after initialization.
  */
 internal fun ApmConfig.snapshotForRuntime(): ApmConfig = copy(
-    customProcessModules = customProcessModules.mapValues { (_, modules) -> modules.toList() }.toMap(),
+    customProcessModules = customProcessModules.mapValues { (_, modules) -> modules.toList() },
     defaultContext = defaultContext.toMap(),
     customSanitizationRules = customSanitizationRules.toList(),
     httpHeaders = httpHeaders.toMap()

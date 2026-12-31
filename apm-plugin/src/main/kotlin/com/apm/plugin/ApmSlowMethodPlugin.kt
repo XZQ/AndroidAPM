@@ -12,7 +12,6 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.objectweb.asm.ClassVisitor
-import org.objectweb.asm.Opcodes
 
 /**
  * APM 慢方法检测 Gradle 插件。

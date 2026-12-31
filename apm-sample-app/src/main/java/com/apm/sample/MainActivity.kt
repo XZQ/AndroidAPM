@@ -660,8 +660,6 @@ class MainActivity : AppCompatActivity() {
         private const val SOAK_TICK_INTERVAL_MS = 1_000L
         /** Milliseconds represented by one second. */
         private const val MILLIS_PER_SECOND = 1_000L
-        /** Nanoseconds represented by one millisecond. */
-        private const val NANOS_PER_MILLISECOND = 1_000_000L
         /** Maximum host run-identity length persisted into events. */
         private const val MAX_SOAK_RUN_ID_LENGTH = 128
         /** Median nearest-rank percentile. */

@@ -21,7 +21,8 @@ import java.util.concurrent.RejectedExecutionException
  * 在 OOM 危险阈值触发时，将 Java Heap 导出为 hprof 文件。
  *
  * 默认使用直接 dump（Debug.dumpHprofData），会产生 1~3 秒的 STW。
- * fork 子进程 dump 依赖设备/ART 兼容性，需通过 [MemoryConfig.enableForkHprofDump] 显式开启。
+ * [MemoryConfig.enableForkHprofDump] 是已弃用的实验开关：native 层因无法安全挂起 ART VM
+ * 已 fail-closed，开启后仍会立即回退到直接 dump。
  *
  * @param context 应用上下文，用于获取 hprof 缓存目录
  * @param config 内存模块配置（含 dump 阈值与 fork dump 开关）
@@ -105,8 +106,9 @@ internal class HprofDumper(
 
     /**
      * dump 执行逻辑。
-     * 优先使用 fork 子进程 dump（无 STW）；仅 JNI 库缺失或 `fork()` 本身失败时降级为直接 dump，
-     * 子进程超时/异常退出则删除本次产物且不回退。
+     * 启用 fork 开关时先尝试 native 入口，但 JNI 层因无法安全挂起 ART VM 恒返回 `FORK_ERROR`，
+     * 因此生产路径总是降级为直接 dump（有 STW 代价）；只有测试注入的 `forkDumpAction` 会返回
+     * 有效子进程 PID 并进入等待/回收分支，此时超时或异常退出删除本次产物且不回退。
      * 流程：生成文件 → dump → 可选 strip → 上报文件事件。
      */
     private fun dumpInternal(reason: String) {
@@ -225,7 +227,8 @@ internal class HprofDumper(
     }
 
     /**
-     * 等待 fork 的子进程完成 hprof dump。
+     * 等待 fork 的子进程完成 hprof dump（生产 native 路径恒返回 `FORK_ERROR`，本分支仅由
+     * 注入的 forkDumpAction 覆盖）。
      * 使用循环 waitpid 带超时，避免无限阻塞。超时时必须杀死并回收子进程：
      * 否则子进程继续写文件（父进程却上报半成品 hprof），且成为僵尸进程持续占用 COW 内存。
      *
@@ -266,10 +269,10 @@ internal class HprofDumper(
     private external fun killAndReapChild(pid: Int)
 
     /**
-     * Native 方法：fork 子进程并在子进程中执行 hprof dump。
+     * Native 方法：fork 子进程 dump 入口，因无法安全挂起 ART VM 已 fail-closed。
      *
      * @param outputPath hprof 文件输出路径
-     * @return 子进程 PID（>0 表示父进程，0 表示子进程，-1 表示 fork 失败）
+     * @return 恒为 `FORK_ERROR` (-1)，由调用方降级为直接 dump
      */
     private external fun nativeForkAndDump(outputPath: String): Int
 
